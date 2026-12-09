@@ -63,6 +63,7 @@ export default function SedesPage() {
   const [error, setError] = useState("");
   const [deleteError, setDeleteError] = useState("");
   const [reloadKey, setReloadKey] = useState(0);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     if (!perfil) return;
@@ -71,6 +72,14 @@ export default function SedesPage() {
 
     const loadSedes = async () => {
       const supabase = createClient();
+      setLoading(true);
+      setLoadError("");
+      const failLoad = (cause: unknown) => {
+        console.error("[SedesPage] Error cargando sedes:", cause);
+        setSedes([]);
+        setLoadError("No se pudieron cargar las sedes. Intenta de nuevo.");
+        setLoading(false);
+      };
 
       if (isSuperAdmin) {
         const [sedesRes, escuelasRes] = await Promise.all([
@@ -83,6 +92,10 @@ export default function SedesPage() {
         ]);
 
         if (cancelled) return;
+        if (sedesRes.error || escuelasRes.error) {
+          failLoad(sedesRes.error || escuelasRes.error);
+          return;
+        }
 
         const escuelasData = ((escuelasRes.data as EscuelaOption[]) || []).map((escuela) => ({
           ...escuela,
@@ -121,6 +134,10 @@ export default function SedesPage() {
       ]);
 
       if (cancelled) return;
+      if (sedesRes.error || escuelaRes.error) {
+        failLoad(sedesRes.error || escuelaRes.error);
+        return;
+      }
 
       setEscuelas(
         escuelaRes.data
@@ -385,6 +402,20 @@ export default function SedesPage() {
       {loading ? (
         <div className="flex justify-center py-20">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-[#0071e3] border-t-transparent" />
+        </div>
+      ) : loadError ? (
+        <div
+          role="alert"
+          className="flex flex-col items-center gap-3 py-12 text-center text-sm text-red-600 dark:text-red-400"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => setReloadKey((key) => key + 1)}
+            className="apple-button-secondary min-h-[40px] px-4 text-sm font-medium"
+          >
+            Reintentar
+          </button>
         </div>
       ) : sedesFiltradas.length === 0 ? (
         <div className="rounded-3xl border border-gray-100 bg-white p-12 text-center dark:border-gray-800 dark:bg-[#1d1d1f]">

@@ -14,6 +14,7 @@ interface AbonoModalProps {
   setAbonoMatriculaId: (id: string) => void;
   abonoIngresosFiltrados: Ingreso[];
   loadingIngresos: boolean;
+  ingresosError?: string | null;
   valorTotalAbono: number;
   totalPagadoAbono: number;
   saldoPendienteAbono: number;
@@ -38,6 +39,7 @@ export default function AbonoModal({
   setAbonoMatriculaId,
   abonoIngresosFiltrados,
   loadingIngresos,
+  ingresosError = null,
   valorTotalAbono,
   totalPagadoAbono,
   saldoPendienteAbono,
@@ -77,7 +79,7 @@ export default function AbonoModal({
           </div>
         )}
 
-        {valorTotalAbono > 0 && (
+        {valorTotalAbono > 0 && !ingresosError && (
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-xl bg-gray-50 p-3 text-center dark:bg-[#0a0a0a]">
               <p className="mb-1 text-[10px] tracking-wider text-[#86868b] uppercase">
@@ -120,6 +122,13 @@ export default function AbonoModal({
             <div className="flex justify-center py-4">
               <div className="h-5 w-5 animate-spin rounded-full border-2 border-[#0071e3] border-t-transparent" />
             </div>
+          ) : ingresosError ? (
+            <p
+              role="alert"
+              className="rounded-xl bg-red-50 py-3 text-center text-xs text-red-600 dark:bg-red-900/20 dark:text-red-400"
+            >
+              {ingresosError}
+            </p>
           ) : abonoIngresosFiltrados.length === 0 ? (
             <p className="rounded-xl bg-gray-50 py-3 text-center text-xs text-[#86868b] dark:bg-[#0a0a0a]">
               Sin pagos registrados
@@ -239,7 +248,7 @@ export default function AbonoModal({
           <div className="flex justify-end">
             <button
               onClick={handleSaveAbono}
-              disabled={abonoSaving || !abonoMonto}
+              disabled={abonoSaving || !abonoMonto || loadingIngresos || Boolean(ingresosError)}
               className="rounded-lg bg-[#0071e3] px-4 py-2 text-sm text-white transition-colors hover:bg-[#0077ED] disabled:opacity-50"
             >
               {abonoSaving

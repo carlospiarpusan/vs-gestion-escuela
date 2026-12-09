@@ -5,6 +5,7 @@ import {
   reconcileSchoolPaymentAttemptByTransactionId,
   touchPendingAttempt,
 } from "@/lib/school-subscription-service";
+import { withCronLock } from "@/lib/cron-lock";
 import { getServerDbPool } from "@/lib/server-db";
 
 export const runtime = "nodejs";
@@ -27,53 +28,48 @@ export async function GET(request: Request) {
   }
 
   const pool = getServerDbPool();
-  const client = await pool.connect();
-  let lockAcquired = false;
 
   try {
-    const lockRes = await client.query<{ locked: boolean }>(
-      "select pg_try_advisory_lock($1) as locked",
-      [CRON_LOCK_KEY]
-    );
+    const run = await withCronLock(pool, CRON_LOCK_KEY, async () => {
+      const pendingAttemptsRes = await pool.query<{
+        id: string;
+        reference: string;
+        wompi_transaction_id: string | null;
+      }>(
+        `
+          select id, reference, wompi_transaction_id
+          from public.school_payment_attempts
+          where status = 'pending'
+          order by updated_at asc
+          limit 20
+        `
+      );
 
-    lockAcquired = Boolean(lockRes.rows[0]?.locked);
-    if (!lockAcquired) {
+      const reconciled: string[] = [];
+      const failed: string[] = [];
+      for (const row of pendingAttemptsRes.rows) {
+        try {
+          if (row.wompi_transaction_id) {
+            await reconcileSchoolPaymentAttemptByTransactionId(pool, row.wompi_transaction_id);
+          } else {
+            await reconcileSchoolPaymentAttemptByReference(pool, row.reference);
+          }
+          reconciled.push(row.reference);
+        } catch (error) {
+          console.error(`[CRON suscripciones] No se pudo conciliar ${row.reference}:`, error);
+          failed.push(row.reference);
+          await touchPendingAttempt(pool, row.id).catch(() => undefined);
+        }
+      }
+
+      const summary = await processDueSchoolSubscriptions(pool);
+      return { summary, reconciled, failed };
+    });
+
+    if (!run.acquired) {
       return NextResponse.json({ ok: true, skipped: true, reason: "subscriptions_cron_locked" });
     }
-
-    const pendingAttemptsRes = await client.query<{
-      id: string;
-      reference: string;
-      wompi_transaction_id: string | null;
-    }>(
-      `
-        select id, reference, wompi_transaction_id
-        from public.school_payment_attempts
-        where status = 'pending'
-        order by updated_at asc
-        limit 20
-      `
-    );
-
-    const reconciled: string[] = [];
-    const failed: string[] = [];
-    for (const row of pendingAttemptsRes.rows) {
-      try {
-        if (row.wompi_transaction_id) {
-          await reconcileSchoolPaymentAttemptByTransactionId(pool, row.wompi_transaction_id);
-        } else {
-          await reconcileSchoolPaymentAttemptByReference(pool, row.reference);
-        }
-        reconciled.push(row.reference);
-      } catch (error) {
-        console.error(`[CRON suscripciones] No se pudo conciliar ${row.reference}:`, error);
-        failed.push(row.reference);
-        await touchPendingAttempt(pool, row.id).catch(() => undefined);
-      }
-    }
-
-    const summary = await processDueSchoolSubscriptions(pool);
-    return NextResponse.json({ ok: true, summary, reconciled, failed });
+    return NextResponse.json({ ok: true, ...run.value });
   } catch (error) {
     return NextResponse.json(
       {
@@ -82,18 +78,5 @@ export async function GET(request: Request) {
       },
       { status: 500 }
     );
-  } finally {
-    if (lockAcquired) {
-      try {
-        await client.query("select pg_advisory_unlock($1)", [CRON_LOCK_KEY]);
-      } catch {
-        // noop
-      }
-    }
-    try {
-      client.release();
-    } catch {
-      // noop
-    }
   }
 }
