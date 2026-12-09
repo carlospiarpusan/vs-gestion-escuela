@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { withCronLock } from "@/lib/cron-lock";
 import { getServerDbPool } from "@/lib/server-db";
 import { syncAllActiveEmailInvoiceIntegrations } from "@/lib/email-invoice-sync";
 
@@ -23,21 +24,14 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "No autorizado." }, { status: 401 });
   }
 
-  const pool = getServerDbPool();
-  const client = await pool.connect();
-
   try {
-    const lockRes = await client.query<{ locked: boolean }>(
-      "select pg_try_advisory_lock($1) as locked",
-      [CRON_LOCK_KEY]
+    const run = await withCronLock(getServerDbPool(), CRON_LOCK_KEY, () =>
+      syncAllActiveEmailInvoiceIntegrations()
     );
-
-    if (!lockRes.rows[0]?.locked) {
+    if (!run.acquired) {
       return NextResponse.json({ ok: true, skipped: true, reason: "sync_already_running" });
     }
-
-    const results = await syncAllActiveEmailInvoiceIntegrations();
-    return NextResponse.json({ ok: true, results });
+    return NextResponse.json({ ok: true, results: run.value });
   } catch (error) {
     return NextResponse.json(
       {
@@ -48,8 +42,5 @@ export async function GET(request: Request) {
       },
       { status: 500 }
     );
-  } finally {
-    await client.query("select pg_advisory_unlock($1)", [CRON_LOCK_KEY]).catch(() => undefined);
-    client.release();
   }
 }

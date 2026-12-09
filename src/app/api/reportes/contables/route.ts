@@ -1,3 +1,4 @@
+import { buildContractReferenceLikePattern, contractReferenceKeySql } from "@/lib/document-search";
 import { NextResponse } from "next/server";
 import {
   authorizeApiRequest,
@@ -608,6 +609,10 @@ function buildQueryParts({
 
   if (expenseSearch.freeText) {
     const ref = addValue(`%${expenseSearch.freeText}%`);
+    const contractPattern = buildContractReferenceLikePattern(expenseSearch.freeText);
+    const contractRef = contractPattern ? addValue(contractPattern) : null;
+    const contractMatch = (column: string) =>
+      contractRef ? ` OR ${contractReferenceKeySql(column)} LIKE ${contractRef}` : "";
     ingresosWhere.push(
       `(
         i.concepto ILIKE ${ref}
@@ -615,7 +620,7 @@ function buildQueryParts({
         OR COALESCE(i.notas, '') ILIKE ${ref}
         OR COALESCE(TRIM(CONCAT(a.nombre, ' ', a.apellidos)), '') ILIKE ${ref}
         OR COALESCE(a.dni, '') ILIKE ${ref}
-        OR COALESCE(m.numero_contrato, '') ILIKE ${ref}
+        OR COALESCE(m.numero_contrato, '') ILIKE ${ref}${contractMatch("m.numero_contrato")}
       )`
     );
     gastosWhere.push(
@@ -633,14 +638,14 @@ function buildQueryParts({
       `(
         COALESCE(NULLIF(TRIM(CONCAT(a.nombre, ' ', a.apellidos)), ''), '') ILIKE ${ref}
         OR COALESCE(a.dni, '') ILIKE ${ref}
-        OR COALESCE(m.numero_contrato, '') ILIKE ${ref}
+        OR COALESCE(m.numero_contrato, '') ILIKE ${ref}${contractMatch("m.numero_contrato")}
       )`
     );
     standaloneWhere.push(
       `(
         COALESCE(NULLIF(TRIM(CONCAT(a.nombre, ' ', a.apellidos)), ''), '') ILIKE ${ref}
         OR COALESCE(a.dni, '') ILIKE ${ref}
-        OR COALESCE(a.numero_contrato, '') ILIKE ${ref}
+        OR COALESCE(a.numero_contrato, '') ILIKE ${ref}${contractMatch("a.numero_contrato")}
       )`
     );
   }

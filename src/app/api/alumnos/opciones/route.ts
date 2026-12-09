@@ -1,3 +1,4 @@
+import { buildContractReferenceLikePattern, contractReferenceKeySql } from "@/lib/document-search";
 import { NextResponse } from "next/server";
 import {
   authorizeApiRequest,
@@ -59,9 +60,15 @@ export async function GET(request: Request) {
         } else {
           values.push(`%${search.replace(/[\\%_]/g, "\\$&")}%`);
           const ref = `$${values.length}`;
+          const contractPattern = buildContractReferenceLikePattern(search);
+          let contractClause = "";
+          if (contractPattern) {
+            values.push(contractPattern);
+            contractClause = ` or ${contractReferenceKeySql("m.numero_contrato")} like $${values.length}`;
+          }
           where.push(`(concat_ws(' ', a.nombre, a.apellidos) ilike ${ref} or a.dni ilike ${ref}
             or exists(select 1 from public.matriculas_alumno m where m.alumno_id=a.id
-              and m.escuela_id=a.escuela_id ${sedeId ? "and m.sede_id=a.sede_id" : ""} and m.numero_contrato ilike ${ref}))`);
+              and m.escuela_id=a.escuela_id ${sedeId ? "and m.sede_id=a.sede_id" : ""} and (m.numero_contrato ilike ${ref}${contractClause})))`);
         }
         values.push(id ? 1 : PAGE_SIZE + 1, id ? 0 : page * PAGE_SIZE);
         const { rows } = await pool.query<StudentOption>(

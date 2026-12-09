@@ -78,6 +78,10 @@ interface DataTableProps<T> {
   searchTerm?: string;
   /** Render específico para la tarjeta móvil */
   mobileCardRender?: (row: T) => React.ReactNode;
+  /** Mensaje cuando la carga falló; evita confundirlo con una lista vacía */
+  error?: string | null;
+  /** Reintenta la carga cuando hay error */
+  onRetry?: () => void;
 }
 
 export default function DataTable<T extends { id: string | number }>({
@@ -97,6 +101,8 @@ export default function DataTable<T extends { id: string | number }>({
   currentPage: externalPage,
   searchTerm: externalSearchTerm,
   mobileCardRender,
+  error = null,
+  onRetry,
 }: DataTableProps<T>) {
   const isMobile = useIsMobileVariant();
   const [searchInput, setSearchInput] = useState(externalSearchTerm ?? "");
@@ -222,6 +228,25 @@ export default function DataTable<T extends { id: string | number }>({
     );
   };
 
+  const emptyContent = error ? (
+    <div role="alert" className="flex flex-col items-center gap-3">
+      <span className="text-red-600 dark:text-red-400">{error}</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          className="apple-button-secondary min-h-[40px] px-4 text-sm font-medium"
+        >
+          Reintentar
+        </button>
+      )}
+    </div>
+  ) : appliedSearch ? (
+    "Sin resultados"
+  ) : (
+    "No hay registros"
+  );
+
   // --- Estado: Cargando datos (skeleton) ---
   if (loading) {
     return (
@@ -334,7 +359,7 @@ export default function DataTable<T extends { id: string | number }>({
         <div className="space-y-3">
           {paginated.length === 0 ? (
             <div className="apple-panel-muted rounded-[24px] px-5 py-8 text-center text-sm text-[var(--gray-500)]">
-              {appliedSearch ? "Sin resultados" : "No hay registros"}
+              {emptyContent}
             </div>
           ) : (
             paginated.map((row) => <div key={String(row.id)}>{renderMobileCard(row)}</div>)
@@ -372,7 +397,7 @@ export default function DataTable<T extends { id: string | number }>({
                     colSpan={columns.length + (onEdit || onDelete || extraActions ? 1 : 0)}
                     className="px-5 py-12 text-center text-[var(--gray-500)]"
                   >
-                    {appliedSearch ? "Sin resultados" : "No hay registros"}
+                    {emptyContent}
                   </td>
                 </tr>
               ) : (

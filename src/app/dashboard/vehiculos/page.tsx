@@ -175,6 +175,8 @@ export default function VehiculosPage() {
   const [deletingV, setDeletingV] = useState<Vehiculo | null>(null);
   const [deleteVOpen, setDeleteVOpen] = useState(false);
   const [savingV, setSavingV] = useState(false);
+  const [vehiculosError, setVehiculosError] = useState<string | null>(null);
+  const [bitacoraError, setBitacoraError] = useState<string | null>(null);
   const vehiculosFetchIdRef = useRef(0);
   const {
     value: formV,
@@ -285,6 +287,7 @@ export default function VehiculosPage() {
 
         if (fetchId !== vehiculosFetchIdRef.current) return;
 
+        setVehiculosError(null);
         setVehiculosTabla(payload.rows || []);
 
         // Hidratar catálogos desde la respuesta combinada
@@ -299,6 +302,7 @@ export default function VehiculosPage() {
       } catch {
         if (fetchId !== vehiculosFetchIdRef.current) return;
         setVehiculosTabla([]);
+        setVehiculosError("No se pudieron cargar los vehículos. Intenta de nuevo.");
         toast.error("No se pudieron cargar los vehículos.");
       } finally {
         if (fetchId === vehiculosFetchIdRef.current) {
@@ -340,10 +344,12 @@ export default function VehiculosPage() {
 
         if (fetchId !== mantenimientoFetchIdRef.current) return;
 
+        setBitacoraError(null);
         setMantenimientos(payload.rows || []);
       } catch {
         if (fetchId !== mantenimientoFetchIdRef.current) return;
         setMantenimientos([]);
+        setBitacoraError("No se pudo cargar la bitácora. Intenta de nuevo.");
         toast.error("No se pudo cargar la bitácora.");
       } finally {
         if (fetchId === mantenimientoFetchIdRef.current) {
@@ -885,6 +891,7 @@ export default function VehiculosPage() {
             columns={colsV}
             data={vehiculosTabla}
             loading={loadingV}
+            error={vehiculosError}
             searchPlaceholder="Buscar por marca o matrícula..."
             searchKeys={["marca", "modelo", "matricula"]}
             onEdit={canEditVehicle ? openEditV : undefined}
@@ -913,6 +920,7 @@ export default function VehiculosPage() {
             columns={colsM}
             data={mantenimientos}
             loading={loadingM}
+            error={bitacoraError}
             searchPlaceholder="Buscar por vehículo, descripción o fecha..."
             searchKeys={["descripcion", "fecha", "vehiculo_nombre"] as (keyof MantenimientoRow)[]}
             onEdit={

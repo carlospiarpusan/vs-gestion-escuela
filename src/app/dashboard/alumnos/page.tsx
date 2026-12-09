@@ -109,6 +109,7 @@ export default function AlumnosPage() {
   const [currentPage, setCurrentPage] = useState(0);
   const [searchTerm, setSearchTerm] = useState("");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [categoriasEscuela, setCategoriasEscuela] = useState<string[]>([]);
   const [tramitadorOptions, setTramitadorOptions] = useState<TramitadorOption[]>([]);
   const [defaultSedeId, setDefaultSedeId] = useState<string | null>(null);
@@ -155,6 +156,7 @@ export default function AlumnosPage() {
   const [abonoMatriculaId, setAbonoMatriculaId] = useState("");
   const [abonoIngresos, setAbonoIngresos] = useState<Ingreso[]>([]);
   const [loadingIngresos, setLoadingIngresos] = useState(false);
+  const [ingresosError, setIngresosError] = useState<string | null>(null);
   const [abonoMonto, setAbonoMonto] = useState("");
   const [abonoMetodo, setAbonoMetodo] = useState<MetodoPago>("efectivo");
   const [abonoConcepto, setAbonoConcepto] = useState("");
@@ -221,6 +223,7 @@ export default function AlumnosPage() {
         });
         if (fetchId !== fetchIdRef.current) return;
 
+        setLoadError(null);
         setAlumnos(payload.rows || []);
         setTotalCount(payload.totalCount || 0);
         setSummaryCounts({
@@ -239,6 +242,7 @@ export default function AlumnosPage() {
       } catch (fetchError) {
         if (fetchId !== fetchIdRef.current) return;
         console.error("[AlumnosPage] Error cargando alumnos:", fetchError);
+        setLoadError("No se pudieron cargar los alumnos. Intenta de nuevo.");
         setAlumnos([]);
         setTotalCount(0);
         setSummaryCounts({ regularCount: 0, specialCount: 0, periodStudentCount: 0 });
@@ -548,12 +552,13 @@ export default function AlumnosPage() {
       setAbonoConcepto("");
       setAbonoFecha(getTodayDateString());
       setAbonoIngresos([]);
+      setIngresosError(null);
       setAbonoOpen(true);
       setLoadingIngresos(true);
 
       const fetchId = ++abonoFetchIdRef.current;
       const supabase = createClient();
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("ingresos")
         .select("*")
         .eq("alumno_id", alumno.id)
@@ -561,7 +566,11 @@ export default function AlumnosPage() {
         .order("created_at", { ascending: false });
 
       if (fetchId !== abonoFetchIdRef.current) return;
-      setAbonoIngresos((data as Ingreso[]) || []);
+      if (error) {
+        console.error("[AlumnosPage] Error cargando pagos:", error);
+        setIngresosError("No se pudo cargar el historial de pagos. Cierra y vuelve a abrir.");
+      }
+      setAbonoIngresos(error ? [] : (data as Ingreso[]) || []);
       setLoadingIngresos(false);
     },
     [canCreateIncome]
@@ -1444,6 +1453,19 @@ export default function AlumnosPage() {
           data={alumnos}
           loading={loading}
           searchPlaceholder="Buscar por nombre, cédula, referencia o convenio..."
+          error={loadError}
+          onRetry={() =>
+            void fetchAlumnos(
+              currentPage,
+              searchTerm,
+              filtrosCat,
+              filtrosTipo,
+              filtroMes,
+              filtroFecha,
+              true,
+              filtroFactura
+            )
+          }
           searchTerm={searchTerm}
           onEdit={canEditStudent ? openEdit : undefined}
           onDelete={canDeleteStudent ? openDelete : undefined}
@@ -1633,6 +1655,7 @@ export default function AlumnosPage() {
           setAbonoMatriculaId={setAbonoMatriculaId}
           abonoIngresosFiltrados={abonoIngresosFiltrados}
           loadingIngresos={loadingIngresos}
+          ingresosError={ingresosError}
           valorTotalAbono={valorTotalAbono}
           totalPagadoAbono={totalPagadoAbono}
           saldoPendienteAbono={saldoPendienteAbono}

@@ -5,7 +5,11 @@ import { authorizeApiRequest, resolveEscuelaIdForRequest } from "@/lib/api-auth"
 import { getServerDbPool } from "@/lib/server-db";
 import { getServerReadCached } from "@/lib/server-read-cache";
 import { buildDashboardListCacheTags } from "@/lib/server-cache-tags";
-import { buildDocumentIdentifierLikePattern } from "@/lib/document-search";
+import {
+  buildContractReferenceLikePattern,
+  buildDocumentIdentifierLikePattern,
+  contractReferenceKeySql,
+} from "@/lib/document-search";
 import { APP_TIME_ZONE, buildDateRangeFromPeriodFilter, isValidDateOnly } from "@/lib/date-utils";
 import { normalizeStoredCourseCategories } from "@/lib/course-categories";
 import { VS_BILLING_SCHOOL } from "@/lib/vs-billing/scope";
@@ -453,6 +457,20 @@ export async function GET(request: Request) {
           )
       )`,
     ];
+
+    const contractReferencePattern = buildContractReferenceLikePattern(search);
+    if (contractReferencePattern) {
+      const contractReferenceRef = addValue(contractReferencePattern);
+      searchClauses.push(
+        `${contractReferenceKeySql("a.numero_contrato")} LIKE ${contractReferenceRef}`,
+        `exists (
+          select 1
+          from public.matriculas_alumno m
+          where m.alumno_id = a.id
+            and ${contractReferenceKeySql("m.numero_contrato")} LIKE ${contractReferenceRef}
+        )`
+      );
+    }
 
     const normalizedDocumentPattern = buildDocumentIdentifierLikePattern(search);
     if (normalizedDocumentPattern) {
