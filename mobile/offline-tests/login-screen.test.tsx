@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import LoginScreen from "../app/login";
 
-const mocks = vi.hoisted(() => ({ signIn: vi.fn(), replace: vi.fn() }));
+const mocks = vi.hoisted(() => ({ signIn: vi.fn(), replace: vi.fn(), openURL: vi.fn() }));
 
 vi.mock("expo-router", () => ({
   Redirect: () => null,
@@ -19,6 +19,7 @@ vi.mock("react-native-safe-area-context", () => ({
   SafeAreaView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("react-native", () => ({
+  Linking: { openURL: mocks.openURL },
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
@@ -69,6 +70,12 @@ vi.mock("react-native", () => ({
 
 beforeEach(() => mocks.signIn.mockReset());
 afterEach(cleanup);
+
+it("abre en el navegador la recuperación de contraseña", () => {
+  render(<LoginScreen />);
+  fireEvent.click(screen.getByRole("button", { name: "¿Olvidaste tu contraseña?" }));
+  expect(mocks.openURL).toHaveBeenCalledWith("https://condusoft.co/recuperar-contrasena");
+});
 
 it("keeps credentials unchanged when revealing and submitting the password", async () => {
   mocks.signIn.mockResolvedValue(undefined);

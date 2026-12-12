@@ -14,6 +14,7 @@ export default function LoginPageClient() {
   const loggedOutByInactivity = searchParams.get("reason") === IDLE_LOGOUT_REASON;
   const dashboardAccessDenied = searchParams.get("reason") === DASHBOARD_ACCESS_REASON;
   const pendingRegistration = searchParams.get("registered") === "1";
+  const passwordUpdated = searchParams.get("password") === "updated";
   const registeredEmail = searchParams.get("email")?.trim().toLowerCase() ?? "";
   const [showPassword, setShowPassword] = useState(false);
   const [identifier, setIdentifier] = useState(registeredEmail);
@@ -99,11 +100,16 @@ export default function LoginPageClient() {
           </div>
         )}
 
-        {pendingRegistration && !loggedOutByInactivity && !dashboardAccessDenied && !error && (
-          <div className="mb-4 rounded-2xl border border-emerald-200/70 bg-emerald-50/80 p-3 text-sm text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
-            Confirma tu cuenta desde el correo antes de entrar.
-          </div>
-        )}
+        {(passwordUpdated || pendingRegistration) &&
+          !loggedOutByInactivity &&
+          !dashboardAccessDenied &&
+          !error && (
+            <div className="mb-4 rounded-2xl border border-emerald-200/70 bg-emerald-50/80 p-3 text-sm text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
+              {passwordUpdated
+                ? "Contraseña actualizada. Ya puedes iniciar sesión."
+                : "Confirma tu cuenta desde el correo antes de entrar."}
+            </div>
+          )}
 
         {error && (
           <div className="mb-4 rounded-2xl border border-red-200/70 bg-red-50/80 p-3 text-sm text-red-600 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-400">
@@ -171,6 +177,12 @@ export default function LoginPageClient() {
             )}
           </button>
         </form>
+        <Link
+          href="/recuperar-contrasena"
+          className="apple-link mt-1 inline-flex min-h-11 items-center text-sm font-semibold"
+        >
+          ¿Olvidaste tu contraseña?
+        </Link>
       </section>
     </main>
   );
