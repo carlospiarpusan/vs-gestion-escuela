@@ -51,6 +51,10 @@ describe("login navigation", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
     expect(screen.getByRole("link", { name: "Crear cuenta" })).toHaveAttribute("href", "/registro");
+    expect(screen.getByRole("link", { name: "¿Olvidaste tu contraseña?" })).toHaveAttribute(
+      "href",
+      "/recuperar-contrasena"
+    );
   });
 
   it("resuelve el acceso por cédula en el servidor sin consultar correos en el navegador", async () => {

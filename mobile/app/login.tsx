@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Redirect, router } from "expo-router";
-import { Pressable, StyleSheet, Text } from "react-native";
+import { Linking, Pressable, StyleSheet, Text } from "react-native";
 import { Eye, EyeOff } from "lucide-react-native";
 import { AppScreen, Field, Panel, PrimaryButton, SecondaryButton } from "@/components/primitives";
 import { PublicLegalLinks } from "@/components/public-legal-links";
@@ -76,6 +76,16 @@ export default function LoginScreen() {
               );
             } finally {
               setLoading(false);
+            }
+          }}
+        />
+        <SecondaryButton
+          label="¿Olvidaste tu contraseña?"
+          onPress={async () => {
+            try {
+              await Linking.openURL("https://condusoft.co/recuperar-contrasena");
+            } catch {
+              setError("No se pudo abrir la recuperación de contraseña. Intenta de nuevo.");
             }
           }}
         />

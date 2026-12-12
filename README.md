@@ -102,6 +102,11 @@ Piezas principales:
 - Webhook Wompi legacy: [`src/app/api/wompi/eventos/route.ts`](/Users/carlos/Desktop/vs-gestion-escuela/src/app/api/wompi/eventos/route.ts)
 - Cron comercial: [`src/app/api/cron/suscripciones/route.ts`](/Users/carlos/Desktop/vs-gestion-escuela/src/app/api/cron/suscripciones/route.ts)
 
+## Recuperación de contraseña por correo
+
+- En producción, `RESEND_API_KEY` y `RESEND_EMAIL_DOMAIN` habilitan el envío desde un dominio verificado en Resend. Supabase Auth genera y verifica el token. El enlace usa `NEXT_PUBLIC_SITE_URL` y se confirma en el mismo navegador donde se solicitó.
+- Para usar el SMTP de Supabase en un entorno sin Resend, configura el servidor de correo, conserva `{{ .ConfirmationURL }}` en la plantilla de recuperación y agrega la ruta `/recuperar-contrasena/confirmar` del entorno a las URL permitidas en Supabase Auth.
+
 ## Cliente Android (`mobile/`)
 
 La carpeta [`mobile/`](/Users/carlos/Desktop/vs-gestion-escuela/mobile) contiene la app Expo/React Native para Android. Consume Supabase y utiliza la API web para operaciones concretas, como el acceso por cedula. No depende de `VERCEL_URL`.
