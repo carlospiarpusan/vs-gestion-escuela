@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
+import { buildQueryParts } from "@/app/api/reportes/contables/query-builder";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST, PUT } from "./route";
 import { PUT as updateEnrollment, POST as createEnrollment } from "../matriculas/route";
@@ -108,7 +109,8 @@ beforeEach(async () => {
       siguiente_consecutivo_com bigint default 1, updated_at timestamptz);
     create table ingresos(id uuid default gen_random_uuid(), escuela_id uuid, sede_id uuid, user_id uuid,
       alumno_id uuid references alumnos(id), matricula_id uuid references matriculas_alumno(id),
-      categoria text, concepto text, monto numeric, metodo_pago text, fecha date, estado text, notas text);
+      categoria text, concepto text, monto numeric, metodo_pago text, fecha date, estado text, notas text,
+      fecha_vencimiento date, numero_factura text, created_at timestamptz default now());
   `);
   const query = (sql: string, values?: unknown[]) => db.query(sql, values);
   mock.pool.mockReturnValue({ query, connect: async () => ({ query, release: vi.fn() }) });
@@ -587,6 +589,192 @@ it("keeps an invoiced enrollment unchanged", async () => {
   const before = (await db.query("select * from matriculas_alumno")).rows;
   expect((await updateEnrollment(editRequest(enrollmentEdit(target)))).status).toBe(409);
   expect((await db.query("select * from matriculas_alumno")).rows).toEqual(before);
+});
+
+it("saves the price of an invoiced legacy enrollment when the form supplies its default ANSV category", async () => {
+  const { student, enrollment } = await newEnrollment();
+  await db.query(
+    `update matriculas_alumno set numero_contrato='MOT-0007', categorias=array['A2'],
+       fecha_inscripcion='2026-09-15', ansv=null, valor_total=410000 where id=$1`,
+    [enrollment.id]
+  );
+  await db.query("insert into facturax_contract_invoices values($1,$2)", [
+    enrollment.id,
+    student.id,
+  ]);
+  await db.query(
+    "insert into ingresos(alumno_id,matricula_id,monto,estado) values($1,$2,310000,'cobrado')",
+    [student.id, enrollment.id]
+  );
+  const portfolio = buildQueryParts({
+    scope: { escuelaId: school, sedeId: null },
+    from: "2026-09-01",
+    to: "2026-09-30",
+    search: "",
+    filters: {
+      alumnoId: student.id,
+      ingresoCategoria: null,
+      ingresoEstado: null,
+      ingresoMetodo: null,
+      ingresoView: null,
+      gastoCategoria: null,
+      gastoContraparte: null,
+      gastoEstado: null,
+      gastoMetodo: null,
+      gastoView: null,
+      recurrenteOnly: false,
+    },
+  });
+  const getBalance = async () =>
+    (
+      await db.query(
+        `with ${portfolio.filteredIngresosCte}, ${portfolio.filteredObligationsCte}
+       select valor_esperado, valor_cobrado, saldo_pendiente from filtered_obligations`,
+        portfolio.values
+      )
+    ).rows;
+  expect(await getBalance()).toEqual([
+    { valor_esperado: "410000", valor_cobrado: "310000", saldo_pendiente: "100000" },
+  ]);
+  const originalInvoices = (await db.query("select * from facturax_contract_invoices")).rows;
+  const originalPayments = (await db.query("select * from ingresos")).rows;
+
+  const response = await updateEnrollment(
+    editRequest({
+      ...enrollmentEdit({ student, enrollment }),
+      categorias: ["A2"],
+      ansv_categoria: "A2",
+      fecha_inscripcion: "2026-09-15",
+      valor_total: 310000,
+    })
+  );
+
+  expect(await response.json()).toMatchObject({ ok: true, numero_contrato: "MOT-0007" });
+  expect(response.status).toBe(200);
+  expect(
+    (
+      await db.query(
+        "select categorias, fecha_inscripcion::text, estado, ansv, valor_total from matriculas_alumno"
+      )
+    ).rows
+  ).toEqual([
+    {
+      categorias: ["A2"],
+      fecha_inscripcion: "2026-09-15",
+      estado: "activo",
+      ansv: null,
+      valor_total: "310000",
+    },
+  ]);
+  expect((await db.query("select * from facturax_contract_invoices")).rows).toEqual(
+    originalInvoices
+  );
+  expect((await db.query("select * from ingresos")).rows).toEqual(originalPayments);
+  expect((await db.query("select * from gastos")).rows).toHaveLength(0);
+  expect(await getBalance()).toEqual([
+    { valor_esperado: "310000", valor_cobrado: "310000", saldo_pendiente: "0" },
+  ]);
+  const belowPaid = await updateEnrollment(
+    editRequest({
+      alumno_id: student.id,
+      matricula_id: enrollment.id,
+      sede_id: school,
+      valor_total: 309999,
+      estado: "activo",
+    })
+  );
+  expect(belowPaid.status).toBe(400);
+  expect(await belowPaid.json()).toMatchObject({ error: expect.stringMatching(/abonos cobrados/) });
+});
+
+it("compares historical category formats without rewriting the stored contract or ANSV", async () => {
+  const target = await newEnrollment();
+  await db.query("update alumnos set numero_factura_electronica='FE-123' where id=$1", [
+    target.student.id,
+  ]);
+  await db.query("update matriculas_alumno set categorias=array[' A2 y B1 '] where id=$1", [
+    target.enrollment.id,
+  ]);
+  const before = (await db.query("select categorias, ansv, numero_contrato from matriculas_alumno"))
+    .rows;
+  const edit = {
+    ...enrollmentEdit(target),
+    fecha_inscripcion: body.fecha_inscripcion,
+    categorias: ["b1", " a2 ", "A2"],
+    ansv_categoria: " b1 ",
+  };
+  expect((await updateEnrollment(editRequest(edit))).status).toBe(200);
+  expect(
+    (await db.query("select categorias, ansv, numero_contrato from matriculas_alumno")).rows
+  ).toEqual(before);
+
+  for (const change of [
+    { categorias: ["A2"] },
+    { ansv_categoria: "A2" },
+    { fecha_inscripcion: "2026-09-02" },
+  ]) {
+    const response = await updateEnrollment(editRequest({ ...edit, ...change }));
+    expect(response.status).toBe(409);
+  }
+  expect(
+    (await db.query("select categorias, ansv, numero_contrato from matriculas_alumno")).rows
+  ).toEqual(before);
+});
+
+it("edits notes and status on legacy billed records with missing protected fields", async () => {
+  const target = await newEnrollment();
+  await db.query("update alumnos set facturado=true where id=$1", [target.student.id]);
+  await db.query(
+    "update matriculas_alumno set categorias='{}', fecha_inscripcion=null, ansv=null where id=$1",
+    [target.enrollment.id]
+  );
+  const response = await updateEnrollment(
+    editRequest({
+      alumno_id: target.student.id,
+      matricula_id: target.enrollment.id,
+      sede_id: school,
+      estado: "cerrado",
+      notas: "Cierre confirmado",
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(
+    (
+      await db.query(
+        "select categorias, fecha_inscripcion, ansv, valor_total, estado, notas from matriculas_alumno"
+      )
+    ).rows
+  ).toEqual([
+    {
+      categorias: [],
+      fecha_inscripcion: null,
+      ansv: null,
+      valor_total: "100000",
+      estado: "cerrado",
+      notas: "Cierre confirmado",
+    },
+  ]);
+});
+
+it("recalculates ANSV when an unbilled enrollment changes categories and date", async () => {
+  const target = await newEnrollment();
+  const response = await updateEnrollment(
+    editRequest({
+      ...enrollmentEdit(target),
+      categorias: ["A2"],
+      ansv_categoria: "A2",
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(
+    (await db.query("select numero_contrato, categorias, ansv from matriculas_alumno")).rows
+  ).toMatchObject([
+    {
+      numero_contrato: target.enrollment.numero_contrato,
+      categorias: ["A2"],
+      ansv: { categoria: "A2", fechaMatricula: "2026-10-19" },
+    },
+  ]);
 });
 
 it("rejects editing an enrollment outside the administrator's school", async () => {

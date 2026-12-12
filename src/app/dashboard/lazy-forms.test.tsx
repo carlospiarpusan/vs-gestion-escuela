@@ -426,3 +426,40 @@ it.each([1, 2])(
     });
   }
 );
+
+it("edits a billed course price while keeping its original categories, date and contract in the form", async () => {
+  const student = existingStudent();
+  const enrollment = {
+    ...student.matriculas[0],
+    numero_contrato: "MOT-0007",
+    categorias: ["A2"],
+    fecha_inscripcion: "2026-09-15",
+    valor_total: 410000,
+    facturax_invoice: { number: "FE-123", state: "accepted" },
+    ansv: null,
+  };
+  listExistingStudent({ ...student, matriculas: [enrollment] });
+  render(<AlumnosPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Editar registro" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Editar matrícula MOT-0007" }));
+  const save = await screen.findByRole("button", { name: "Guardar matrícula" });
+  expect(screen.getByRole("button", { name: "A2", pressed: true })).toBeDisabled();
+  expect(screen.getByLabelText("Fecha inscripción")).toHaveValue("2026-09-15");
+  expect(screen.getByLabelText("Fecha inscripción")).toHaveAttribute("readonly");
+  expect(screen.getByDisplayValue("MOT-0007")).toHaveAttribute("readonly");
+  const price = screen.getByRole("spinbutton", { name: "Valor total del curso" });
+  expect(price).toBeEnabled();
+  fireEvent.change(price, { target: { value: "310000" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(mocks.success).toHaveBeenCalledWith("Matrícula actualizada"));
+  const [write] = mocks.request.mock.calls.filter(([url]) => url === "/api/alumnos/matriculas");
+  expect(write[1].method).toBe("PUT");
+  expect(JSON.parse(write[1].body)).toEqual({
+    alumno_id: "student-test",
+    matricula_id: "enrollment-1",
+    sede_id: "sede-original",
+    estado: "activo",
+    valor_total: 310000,
+    notas: null,
+  });
+});

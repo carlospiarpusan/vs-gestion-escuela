@@ -15,7 +15,7 @@ import {
 } from "@/lib/api-auth";
 import { getContractSchemaCapabilities, reserveNextContractNumber } from "@/lib/contracts-server";
 import { normalizeStoredCourseCategories } from "@/lib/course-categories";
-import { extractDateOnly, getTodayDateString, isValidDateOnly } from "@/lib/date-utils";
+import { getTodayDateString, isValidDateOnly } from "@/lib/date-utils";
 import { getServerDbPool } from "@/lib/server-db";
 import { saveContractAnsv } from "@/lib/ansv-server";
 import { readAnsvSnapshot } from "@/lib/ansv";
@@ -29,32 +29,37 @@ const ALLOWED_ROLES: Rol[] = [
   "recepcion",
 ];
 
-const createMatriculaSchema = z
-  .object({
-    alumno_id: z.string().uuid(),
-    sede_id: z.string().uuid(),
-    fecha_inscripcion: z.string().refine(isValidDateOnly, "Fecha inválida."),
-    categorias: z.array(z.string().trim().min(1)).min(1).max(20),
-    ansv_categoria: z.string().trim().max(10).optional().nullable(),
-    valor_total: z.number().min(0).nullable().optional(),
-    notas: z.string().trim().max(10_000).optional().nullable(),
-    abono: z.number().min(0).default(0),
-    metodo_pago_abono: z
-      .enum(["efectivo", "datafono", "nequi", "sistecredito", "otro"])
-      .default("efectivo"),
-    tiene_tramitador: z.boolean().default(false),
-    tramitador_nombre: z.string().trim().max(200).optional().nullable(),
-    tramitador_valor: z.number().min(0).nullable().optional(),
-  })
-  .superRefine((value, ctx) => {
-    if (value.tiene_tramitador && !value.tramitador_nombre?.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["tramitador_nombre"],
-        message: "Debes indicar el nombre del tramitador.",
-      });
-    }
-  });
+const matriculaFields = z.object({
+  alumno_id: z.string().uuid(),
+  sede_id: z.string().uuid(),
+  fecha_inscripcion: z.string().refine(isValidDateOnly, "Fecha inválida."),
+  categorias: z.array(z.string().trim().min(1)).min(1).max(20),
+  ansv_categoria: z.string().trim().max(10).optional().nullable(),
+  valor_total: z.number().min(0).nullable().optional(),
+  notas: z.string().trim().max(10_000).optional().nullable(),
+  abono: z.number().min(0).default(0),
+  metodo_pago_abono: z
+    .enum(["efectivo", "datafono", "nequi", "sistecredito", "otro"])
+    .default("efectivo"),
+  tiene_tramitador: z.boolean().default(false),
+  tramitador_nombre: z.string().trim().max(200).optional().nullable(),
+  tramitador_valor: z.number().min(0).nullable().optional(),
+});
+
+function validateTramitador(
+  value: { tiene_tramitador?: boolean; tramitador_nombre?: string | null },
+  ctx: z.RefinementCtx
+) {
+  if (value.tiene_tramitador && !value.tramitador_nombre?.trim()) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["tramitador_nombre"],
+      message: "Debes indicar el nombre del tramitador.",
+    });
+  }
+}
+
+const createMatriculaSchema = matriculaFields.superRefine(validateTramitador);
 
 type AlumnoTarget = {
   id: string;
@@ -373,23 +378,23 @@ export async function POST(request: Request) {
   }
 }
 
-const editMatriculaSchema = createMatriculaSchema.safeExtend({
-  matricula_id: z.string().uuid(),
-  estado: z.enum(["activo", "cerrado", "cancelado"]),
-  abono: z.literal(0).default(0),
-});
+const editMatriculaSchema = matriculaFields
+  .extend({
+    matricula_id: z.string().uuid(),
+    estado: z.enum(["activo", "cerrado", "cancelado"]),
+    abono: z.literal(0).default(0),
+    fecha_inscripcion: matriculaFields.shape.fecha_inscripcion.optional(),
+    categorias: matriculaFields.shape.categorias.optional(),
+    tiene_tramitador: z.boolean().optional(),
+  })
+  .superRefine(validateTramitador);
 
 export async function PUT(request: Request) {
   const authz = await authorizeApiRequest(ALLOWED_ROLES, request);
   if (!authz.ok) return authz.response;
   const parsed = await parseJsonBody(request, editMatriculaSchema);
   if (!parsed.ok) return parsed.response;
-  const payload = {
-    ...parsed.data,
-    categorias: normalizeStoredCourseCategories(parsed.data.categorias),
-  };
-  if (!payload.categorias.length)
-    return NextResponse.json({ error: "Selecciona al menos una categoría." }, { status: 400 });
+  const payload = parsed.data;
   const client = await getServerDbPool().connect();
   try {
     await client.query("BEGIN");
@@ -417,13 +422,15 @@ export async function PUT(request: Request) {
         tiene_tramitador: boolean;
         tramitador_nombre: string | null;
         tramitador_valor: string | number | null;
-        estado: string;
         categorias: string[];
         valor_total: string | number | null;
-        fecha_inscripcion: string | Date | null;
+        fecha_inscripcion: string | null;
+        notas: string | null;
         ansv: unknown;
       }>(
-        "select id,sede_id,numero_contrato,tiene_tramitador,tramitador_nombre,tramitador_valor,estado,categorias,valor_total,fecha_inscripcion,ansv from public.matriculas_alumno where id=$1 and alumno_id=$2 and escuela_id=$3 for update",
+        `select id,sede_id,numero_contrato,tiene_tramitador,tramitador_nombre,tramitador_valor,
+          categorias,valor_total,to_char(fecha_inscripcion,'YYYY-MM-DD') as fecha_inscripcion,notas,ansv
+         from public.matriculas_alumno where id=$1 and alumno_id=$2 and escuela_id=$3 for update`,
         [payload.matricula_id, alumno.id, alumno.escuela_id]
       )
     ).rows[0];
@@ -438,20 +445,25 @@ export async function PUT(request: Request) {
         [matricula.id]
       )
     ).rows[0]?.invoiced;
-    const changesInvoiceData =
-      payload.fecha_inscripcion !== extractDateOnly(matricula.fecha_inscripcion) ||
-      JSON.stringify([...payload.categorias].sort()) !==
-        JSON.stringify(normalizeStoredCourseCategories(matricula.categorias).sort());
+    const billingLocked = Boolean(
+      invoiced || alumno.facturado || alumno.numero_factura_electronica
+    );
+    const originalCategories = normalizeStoredCourseCategories(matricula.categorias);
+    const categories = payload.categorias && normalizeStoredCourseCategories(payload.categorias);
+    const changesCourse =
+      (payload.fecha_inscripcion !== undefined &&
+        payload.fecha_inscripcion !== matricula.fecha_inscripcion) ||
+      (categories !== undefined &&
+        JSON.stringify(categories) !== JSON.stringify(originalCategories));
     const savedAnsv = readAnsvSnapshot(matricula.ansv);
-    const changesAnsv =
-      payload.fecha_inscripcion !== extractDateOnly(matricula.fecha_inscripcion) ||
-      JSON.stringify([...payload.categorias].sort()) !==
-        JSON.stringify(normalizeStoredCourseCategories(matricula.categorias).sort()) ||
-      Boolean(payload.ansv_categoria && payload.ansv_categoria !== savedAnsv?.categoria);
-    if (
-      (invoiced || alumno.facturado || alumno.numero_factura_electronica) &&
-      (changesInvoiceData || changesAnsv)
-    )
+    const requestedAnsvCategory = payload.ansv_categoria?.toUpperCase();
+    // Older forms submit the first course category even when no ANSV snapshot exists.
+    const savedAnsvCategory = savedAnsv?.categoria.trim().toUpperCase();
+    const originalAnsvCategory = savedAnsvCategory || originalCategories[0];
+    const changesAnsvCategory = Boolean(
+      requestedAnsvCategory && requestedAnsvCategory !== originalAnsvCategory
+    );
+    if (billingLocked && (changesCourse || changesAnsvCategory))
       throw new StudentRecordError(
         "La matrícula tiene facturación asociada. Puedes cambiar el valor, las notas y el estado, conservando las categorías y la fecha originales."
       );
@@ -463,17 +475,50 @@ export async function PUT(request: Request) {
         )
       ).rows[0]?.paid || 0
     );
-    if ((payload.valor_total ?? 0) < paid)
+    const nextValue =
+      payload.valor_total === undefined ? matricula.valor_total : payload.valor_total;
+    const nextNotes = payload.notas === undefined ? matricula.notas : payload.notas || null;
+    if (Number(nextValue ?? 0) < paid)
       throw new StudentRecordError(
         "El valor de la matrícula no puede ser menor que los abonos cobrados.",
         400
       );
+    const finishEdit = async () => {
+      await client.query("COMMIT");
+      invalidateStudentRecordCaches(alumno.escuela_id, matricula.sede_id);
+      return NextResponse.json({
+        ok: true,
+        matricula_id: matricula.id,
+        numero_contrato: matricula.numero_contrato,
+      });
+    };
+    if (billingLocked) {
+      if (
+        payload.tiene_tramitador !== undefined &&
+        (payload.tiene_tramitador !== Boolean(matricula.tiene_tramitador) ||
+          (payload.tiene_tramitador &&
+            (normalizeTramitadorNombre(payload.tramitador_nombre) !==
+              normalizeTramitadorNombre(matricula.tramitador_nombre) ||
+              Number(payload.tramitador_valor ?? 0) !== Number(matricula.tramitador_valor ?? 0))))
+      )
+        throw new StudentRecordError("El tramitador se conserva en las matrículas facturadas.");
+      await client.query(
+        `update public.matriculas_alumno set valor_total=$2,estado=$3,notas=$4,
+         updated_by=$5,updated_at=now() where id=$1`,
+        [matricula.id, nextValue, payload.estado, nextNotes, authz.perfil.id]
+      );
+      return await finishEdit();
+    }
+
+    if (!categories?.length)
+      throw new StudentRecordError("Selecciona al menos una categoría.", 400);
+    const enrollmentDate = payload.fecha_inscripcion;
+    if (!enrollmentDate) throw new StudentRecordError("Fecha inválida.", 400);
+    const hasTramitador = payload.tiene_tramitador ?? false;
     const oldTramitadorValue = Number(matricula.tramitador_valor || 0);
-    const nextTramitadorValue = payload.tiene_tramitador
-      ? Number(payload.tramitador_valor || 0)
-      : 0;
+    const nextTramitadorValue = hasTramitador ? Number(payload.tramitador_valor || 0) : 0;
     let tramitadorCatalogo: TramitadorRecord | null = null;
-    if (payload.tiene_tramitador) {
+    if (hasTramitador) {
       try {
         tramitadorCatalogo = await resolveEnrollmentTramitador(client, alumno.escuela_id, payload, {
           alumnoId: alumno.id,
@@ -490,7 +535,7 @@ export async function PUT(request: Request) {
       (nextTramitadorValue !== oldTramitadorValue ||
         normalizeTramitadorNombre(nextTramitadorName) !==
           normalizeTramitadorNombre(matricula.tramitador_nombre) ||
-        payload.tiene_tramitador !== matricula.tiene_tramitador)
+        hasTramitador !== matricula.tiene_tramitador)
     )
       throw new StudentRecordError(
         "El tramitador ya tiene un gasto registrado. Su importe y proveedor se conservan; los demás datos de la matrícula sí pueden editarse."
@@ -501,28 +546,30 @@ export async function PUT(request: Request) {
       where id=$1`,
       [
         matricula.id,
-        payload.categorias,
-        payload.valor_total ?? null,
-        payload.fecha_inscripcion,
+        changesCourse ? categories : matricula.categorias,
+        nextValue,
+        enrollmentDate,
         payload.estado,
-        payload.notas || null,
-        payload.tiene_tramitador,
+        nextNotes,
+        hasTramitador,
         nextTramitadorName,
-        payload.tiene_tramitador ? (payload.tramitador_valor ?? null) : null,
+        hasTramitador ? (payload.tramitador_valor ?? null) : null,
         authz.perfil.id,
       ]
     );
-    if (changesAnsv) {
+    if (changesCourse || changesAnsvCategory) {
       try {
         await saveContractAnsv(client, {
           alumnoId: alumno.id,
           escuelaId: alumno.escuela_id,
           contratoId: matricula.id,
-          categorias: payload.categorias,
-          fechaMatricula: payload.fecha_inscripcion,
+          categorias: categories,
+          fechaMatricula: enrollmentDate,
           categoria:
-            payload.ansv_categoria ||
-            (payload.categorias.includes(savedAnsv?.categoria || "") ? savedAnsv?.categoria : null),
+            requestedAnsvCategory ||
+            (savedAnsvCategory && categories.includes(savedAnsvCategory)
+              ? savedAnsvCategory
+              : null),
         });
       } catch (error) {
         throw new StudentRecordError((error as Error).message, 400);
@@ -548,13 +595,7 @@ export async function PUT(request: Request) {
         ]
       );
     }
-    await client.query("COMMIT");
-    invalidateStudentRecordCaches(alumno.escuela_id, matricula.sede_id);
-    return NextResponse.json({
-      ok: true,
-      matricula_id: matricula.id,
-      numero_contrato: matricula.numero_contrato,
-    });
+    return await finishEdit();
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     return NextResponse.json(

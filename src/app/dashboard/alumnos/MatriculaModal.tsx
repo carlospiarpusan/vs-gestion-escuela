@@ -14,6 +14,7 @@ import {
   formatMatriculaLabel,
   inputClass,
   labelClass,
+  matriculaHasBilling,
   orderRegularContractCategories,
 } from "./constants";
 
@@ -51,9 +52,10 @@ export default function MatriculaModal({
   onEditMatricula,
 }: MatriculaModalProps) {
   const editing = Boolean(editingMatricula);
-  const paidTramitador = Boolean(
-    editingMatricula && Number(editingMatricula.tramitador_valor || 0) > 0
-  );
+  const billingLocked = matriculaHasBilling(matriculaAlumno, editingMatricula);
+  const tramitadorLocked =
+    billingLocked ||
+    Boolean(editingMatricula && Number(editingMatricula.tramitador_valor || 0) > 0);
   const {
     preview: contractPreview,
     loading: loadingContractPreview,
@@ -70,6 +72,7 @@ export default function MatriculaModal({
 
   useEffect(() => {
     if (
+      !billingLocked &&
       matriculaForm.categorias.length > 0 &&
       (!matriculaForm.ansv_categoria ||
         !matriculaForm.categorias.includes(matriculaForm.ansv_categoria))
@@ -79,7 +82,7 @@ export default function MatriculaModal({
         ansv_categoria: prev.categorias[0] || "",
       }));
     }
-  }, [matriculaForm.categorias, matriculaForm.ansv_categoria, setMatriculaForm]);
+  }, [billingLocked, matriculaForm.categorias, matriculaForm.ansv_categoria, setMatriculaForm]);
 
   return (
     <Modal
@@ -91,7 +94,7 @@ export default function MatriculaModal({
       maxWidth="max-w-xl"
     >
       <div className="space-y-4">
-        {editing && (editingMatricula?.facturax_invoice || matriculaAlumno?.facturado) && (
+        {billingLocked && (
           <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-800 dark:bg-blue-950 dark:text-blue-200">
             Esta matrícula tiene facturación asociada. Puedes editar el valor, las notas y el
             estado; las categorías y la fecha deben conservarse.
@@ -151,9 +154,11 @@ export default function MatriculaModal({
               {matriculaForm.categorias.length !== 1 ? "s" : ""})
             </span>
           </label>
-          <p className="mt-1 text-xs text-[#86868b]">
-            Para combo, selecciona moto y carro dentro de esta misma matrícula.
-          </p>
+          {!billingLocked && (
+            <p className="mt-1 text-xs text-[#86868b]">
+              Para combo, selecciona moto y carro dentro de esta misma matrícula.
+            </p>
+          )}
           <div className="mt-1 flex flex-wrap gap-2">
             {regularCategories.map((cat) => {
               const selected = matriculaForm.categorias.includes(cat);
@@ -161,6 +166,8 @@ export default function MatriculaModal({
                 <button
                   key={`matricula-${cat}`}
                   type="button"
+                  aria-pressed={selected}
+                  disabled={billingLocked}
                   onClick={() => toggleMatriculaCategoria(cat)}
                   className={`rounded-lg border-2 px-3 py-1.5 text-xs font-semibold transition-colors ${
                     selected
@@ -175,23 +182,28 @@ export default function MatriculaModal({
           </div>
         </div>
 
-        <AnsvFields
-          birth={matriculaAlumno?.fecha_nacimiento}
-          sex={matriculaAlumno?.sexo}
-          date={matriculaForm.fecha_inscripcion}
-          categories={matriculaForm.categorias}
-          category={matriculaForm.ansv_categoria}
-          onCategory={(value) => setMatriculaForm({ ...matriculaForm, ansv_categoria: value })}
-          saved={
-            editing &&
-            editingMatricula?.fecha_inscripcion === matriculaForm.fecha_inscripcion &&
-            JSON.stringify(editingMatricula.categorias) ===
-              JSON.stringify(matriculaForm.categorias) &&
-            editingMatricula.ansv?.categoria === matriculaForm.ansv_categoria
-              ? editingMatricula.ansv
-              : null
-          }
-        />
+        {(!billingLocked || editingMatricula?.ansv) && (
+          <AnsvFields
+            birth={matriculaAlumno?.fecha_nacimiento}
+            sex={matriculaAlumno?.sexo}
+            date={matriculaForm.fecha_inscripcion}
+            categories={matriculaForm.categorias}
+            category={matriculaForm.ansv_categoria}
+            onCategory={(value) => setMatriculaForm({ ...matriculaForm, ansv_categoria: value })}
+            readOnly={billingLocked}
+            saved={
+              billingLocked
+                ? editingMatricula?.ansv
+                : editing &&
+                    editingMatricula?.fecha_inscripcion === matriculaForm.fecha_inscripcion &&
+                    JSON.stringify(editingMatricula.categorias) ===
+                      JSON.stringify(matriculaForm.categorias) &&
+                    editingMatricula.ansv?.categoria === matriculaForm.ansv_categoria
+                  ? editingMatricula.ansv
+                  : null
+            }
+          />
+        )}
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <label className={labelClass}>N° contrato automático</label>
@@ -223,10 +235,14 @@ export default function MatriculaModal({
             </p>
           </div>
           <div>
-            <label className={labelClass}>Fecha inscripción</label>
+            <label htmlFor="matricula-fecha" className={labelClass}>
+              Fecha inscripción
+            </label>
             <input
+              id="matricula-fecha"
               type="date"
               value={matriculaForm.fecha_inscripcion}
+              readOnly={billingLocked}
               onChange={(e) =>
                 setMatriculaForm({ ...matriculaForm, fecha_inscripcion: e.target.value })
               }
@@ -237,8 +253,11 @@ export default function MatriculaModal({
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className={labelClass}>Valor total del curso</label>
+            <label htmlFor="matricula-valor" className={labelClass}>
+              Valor total del curso
+            </label>
             <input
+              id="matricula-valor"
               type="number"
               min="0"
               placeholder="0"
@@ -288,7 +307,7 @@ export default function MatriculaModal({
             <div
               className="relative"
               onClick={() =>
-                !paidTramitador &&
+                !tramitadorLocked &&
                 setMatriculaForm({
                   ...matriculaForm,
                   tiene_tramitador: !matriculaForm.tiene_tramitador,
@@ -318,7 +337,7 @@ export default function MatriculaModal({
                 options={tramitadorOptions}
                 nombre={matriculaForm.tramitador_nombre}
                 valor={matriculaForm.tramitador_valor}
-                disabled={paidTramitador}
+                disabled={tramitadorLocked}
                 required
                 labelClassName={labelClass}
                 inputClassName={inputClass}
