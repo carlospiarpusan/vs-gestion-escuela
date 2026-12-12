@@ -2,8 +2,9 @@ import { cookies } from "next/headers";
 import { cache } from "react";
 import { createServerClient } from "@supabase/ssr";
 import { type DashboardSchoolOption } from "@/lib/dashboard-scope";
+import { getDashboardUserAndProfile } from "@/lib/dashboard-access-server";
 import type { DashboardInitialAuthState } from "@/lib/dashboard-auth-state";
-import type { Perfil, SchoolSubscriptionAccess } from "@/types/database";
+import type { SchoolSubscriptionAccess } from "@/types/database";
 
 async function buildServerClient() {
   const cookieStore = await cookies();
@@ -42,29 +43,9 @@ function toUserSnapshot(user: {
 export const getDashboardInitialAuthState = cache(
   async (): Promise<DashboardInitialAuthState | null> => {
     const supabase = await buildServerClient();
-
-    const {
-      data: { user },
-      error: userError,
-    } = await supabase.auth.getUser();
-
-    if (userError || !user) {
-      return null;
-    }
-
-    const { data: perfilData, error: perfilError } = await supabase
-      .from("perfiles")
-      .select(
-        "id, escuela_id, sede_id, nombre, email, rol, telefono, avatar_url, activo, ultimo_acceso, created_at"
-      )
-      .eq("id", user.id)
-      .maybeSingle();
-
-    if (perfilError || !perfilData || !perfilData.activo) {
-      return null;
-    }
-
-    const perfil = perfilData as Perfil;
+    const dashboardUser = await getDashboardUserAndProfile(supabase);
+    if (!dashboardUser) return null;
+    const { user, perfil } = dashboardUser;
 
     if (perfil.rol === "super_admin") {
       const { data: schoolRows } = await supabase

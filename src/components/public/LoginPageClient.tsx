@@ -5,13 +5,14 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Eye, EyeOff, Loader2 } from "lucide-react";
 import { createClient } from "@/lib/supabase";
-import { navigateAfterSignIn } from "@/lib/auth-navigation";
+import { DASHBOARD_ACCESS_REASON, navigateAfterSignIn } from "@/lib/auth-navigation";
 import CondusoftLogo from "@/components/brand/CondusoftLogo";
 import { IDLE_LOGOUT_REASON, IDLE_LOGOUT_MINUTES } from "@/lib/session-timeout";
 
 export default function LoginPageClient() {
   const searchParams = useSearchParams();
   const loggedOutByInactivity = searchParams.get("reason") === IDLE_LOGOUT_REASON;
+  const dashboardAccessDenied = searchParams.get("reason") === DASHBOARD_ACCESS_REASON;
   const pendingRegistration = searchParams.get("registered") === "1";
   const registeredEmail = searchParams.get("email")?.trim().toLowerCase() ?? "";
   const [showPassword, setShowPassword] = useState(false);
@@ -88,7 +89,17 @@ export default function LoginPageClient() {
           </div>
         )}
 
-        {pendingRegistration && !loggedOutByInactivity && !error && (
+        {dashboardAccessDenied && !error && (
+          <div
+            role="status"
+            className="mb-4 rounded-2xl border border-amber-200/70 bg-amber-50/80 p-3 text-sm text-amber-700 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
+          >
+            No pudimos abrir el panel con esta sesión. Vuelve a entrar o consulta con el
+            administrador de tu escuela.
+          </div>
+        )}
+
+        {pendingRegistration && !loggedOutByInactivity && !dashboardAccessDenied && !error && (
           <div className="mb-4 rounded-2xl border border-emerald-200/70 bg-emerald-50/80 p-3 text-sm text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">
             Confirma tu cuenta desde el correo antes de entrar.
           </div>

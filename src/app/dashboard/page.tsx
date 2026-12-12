@@ -3,12 +3,13 @@ import AdminDashboardHome from "@/components/dashboard/home/AdminDashboardHome";
 import AlumnoDashboardHome from "@/components/dashboard/home/AlumnoDashboardHome";
 import SuperAdminDashboardHome from "@/components/dashboard/home/SuperAdminDashboardHome";
 import { getDashboardInitialAuthState } from "@/lib/dashboard-auth-server";
+import { DASHBOARD_ACCESS_LOGIN } from "@/lib/auth-navigation";
 import { getInitialAdminDashboardSummary } from "@/lib/dashboard-admin-summary-server";
 import type { AdminDashboardInitialSummary } from "@/lib/dashboard-admin-summary";
 
 export default async function DashboardPage() {
   const initialState = await getDashboardInitialAuthState();
-  if (!initialState) redirect("/login");
+  if (!initialState) redirect(DASHBOARD_ACCESS_LOGIN);
   const { perfil } = initialState;
 
   if (perfil?.rol === "super_admin") {

@@ -10,7 +10,7 @@
  * 1. Usuario accede a /dashboard/* → middleware verifica cookie de sesión
  * 2. Si NO hay sesión válida → redirige a /login
  * 3. Si HAY sesión válida → permite el acceso
- * 4. Si está en /login o /registro Y tiene sesión → redirige a /dashboard
+ * 4. En /login o /registro, solo redirige a /dashboard si la cuenta puede abrirlo.
  *
  * Proxy verifica la firma del token. Layout y APIs verifican ademas
  * el usuario actual y los permisos antes de entregar datos privados.
@@ -22,6 +22,8 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { DASHBOARD_ACCESS_REASON } from "@/lib/auth-navigation";
+import { getDashboardUserAndProfile } from "@/lib/dashboard-access-server";
 import {
   DEVICE_VARIANT_OVERRIDE_COOKIE,
   FORCE_DESKTOP_QUERY_PARAM,
@@ -31,6 +33,7 @@ import {
 } from "@/lib/device-variant";
 import { CONTENT_SECURITY_POLICY } from "@/lib/security-headers";
 import { createServerTiming } from "@/lib/server-timing";
+import { IDLE_LOGOUT_REASON } from "@/lib/session-timeout";
 
 const AUTH_COOKIE_PATTERNS = [
   /^sb-.*auth-token(?:\.\d+)?$/i,
@@ -40,6 +43,7 @@ const AUTH_COOKIE_PATTERNS = [
   /^sb-access-token$/i,
   /^sb-refresh-token$/i,
 ];
+const AUTH_CACHE_CONTROL = "private, no-store";
 
 function applySecurityHeaders(response: NextResponse) {
   response.headers.set("Accept-CH", "Sec-CH-UA-Mobile");
@@ -72,12 +76,23 @@ function hasSupabaseAuthCookies(request: NextRequest) {
     .some(({ name }) => AUTH_COOKIE_PATTERNS.some((pattern) => pattern.test(name)));
 }
 
+function redirectWithAuthCookies(destination: URL, response: NextResponse) {
+  const redirect = NextResponse.redirect(destination);
+  response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
+  redirect.headers.set("Cache-Control", AUTH_CACHE_CONTROL);
+  return applySecurityHeaders(redirect);
+}
+
 export async function proxy(request: NextRequest) {
   const timing = createServerTiming();
   const url = request.nextUrl.clone();
   const pathname = request.nextUrl.pathname;
   const isProtectedRoute = pathname.startsWith("/dashboard");
   const isAuthRoute = pathname === "/login" || pathname === "/registro";
+  const loginReason = url.searchParams.get("reason");
+  const stayOnLogin =
+    pathname === "/login" &&
+    (loginReason === DASHBOARD_ACCESS_REASON || loginReason === IDLE_LOGOUT_REASON);
   const hasForceMobile = url.searchParams.has(FORCE_MOBILE_QUERY_PARAM);
   const hasForceDesktop = url.searchParams.has(FORCE_DESKTOP_QUERY_PARAM);
 
@@ -111,7 +126,7 @@ export async function proxy(request: NextRequest) {
   if (!hasAuthCookies) {
     if (isProtectedRoute) {
       const loginUrl = new URL("/login", request.url);
-      return timing.apply(applySecurityHeaders(NextResponse.redirect(loginUrl)));
+      return timing.apply(redirectWithAuthCookies(loginUrl, response));
     }
 
     return timing.apply(applySecurityHeaders(response));
@@ -133,13 +148,16 @@ export async function proxy(request: NextRequest) {
         },
         // Escribir cookies tanto en la request como en la response
         setAll(cookiesToSet) {
+          const previousCookies = response.cookies.getAll();
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
           response = NextResponse.next({
             request: { headers: request.headers },
           });
+          previousCookies.forEach((cookie) => response.cookies.set(cookie));
           cookiesToSet.forEach(({ name, value, options }) =>
             response.cookies.set(name, value, options)
           );
+          response.headers.set("Cache-Control", AUTH_CACHE_CONTROL);
         },
       },
     }
@@ -156,15 +174,15 @@ export async function proxy(request: NextRequest) {
   // Si intenta acceder al dashboard sin sesión → redirigir a /login
   if (isProtectedRoute && !hasVerifiedSession) {
     const loginUrl = new URL("/login", request.url);
-    return timing.apply(applySecurityHeaders(NextResponse.redirect(loginUrl)));
+    return timing.apply(redirectWithAuthCookies(loginUrl, response));
   }
 
-  // Si ya está logueado e intenta ir a /login o /registro → ir al dashboard
-  // En login comprobamos revocacion para evitar un bucle con el layout.
-  const user = isAuthRoute && hasVerifiedSession ? (await supabase.auth.getUser()).data.user : null;
-  if (isAuthRoute && user) {
-    const dashboardUrl = new URL("/dashboard", request.url);
-    return timing.apply(applySecurityHeaders(NextResponse.redirect(dashboardUrl)));
+  if (isAuthRoute && hasVerifiedSession && !stayOnLogin) {
+    const dashboardUser = await getDashboardUserAndProfile(supabase);
+    if (dashboardUser) {
+      const dashboardUrl = new URL("/dashboard", request.url);
+      return timing.apply(redirectWithAuthCookies(dashboardUrl, response));
+    }
   }
 
   return timing.apply(applySecurityHeaders(response));
