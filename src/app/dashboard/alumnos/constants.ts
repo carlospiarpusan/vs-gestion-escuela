@@ -88,6 +88,13 @@ export type AlumnoRow = Alumno & {
   saldo_pendiente: number;
 };
 
+export function matriculaHasBilling(alumno: AlumnoRow | null, matricula: MatriculaResumen | null) {
+  return Boolean(
+    matricula &&
+    (matricula.facturax_invoice || alumno?.facturado || alumno?.numero_factura_electronica)
+  );
+}
+
 export type AlumnosListResponse = {
   totalCount: number;
   summary: {

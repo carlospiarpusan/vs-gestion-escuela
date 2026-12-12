@@ -53,6 +53,7 @@ import {
   formatTipoRegistroLabel,
   formatNotaExamen,
   getCategoriasDisponiblesParaTipos,
+  matriculaHasBilling,
   resolveSedeId,
   type AlumnoRow,
   type AlumnosListResponse,
@@ -516,9 +517,10 @@ export default function AlumnosPage() {
     setMatriculaAlumno(alumno);
     setMatriculaEditing(matricula);
     setMatriculaSaveError("");
+    const billingLocked = matriculaHasBilling(alumno, matricula);
     const categorias = normalizeStoredCourseCategories(matricula.categorias || []);
     let ansv_categoria = matricula.ansv?.categoria || "";
-    if (categorias.length > 0 && (!ansv_categoria || !categorias.includes(ansv_categoria))) {
+    if (!billingLocked && categorias.length > 0 && !categorias.includes(ansv_categoria)) {
       ansv_categoria = categorias[0];
     }
     setMatriculaForm(
@@ -526,7 +528,9 @@ export default function AlumnosPage() {
         ...emptyMatriculaForm,
         estado: matricula.estado,
         ansv_categoria,
-        fecha_inscripcion: extractDateOnly(matricula.fecha_inscripcion) || getTodayDateString(),
+        fecha_inscripcion:
+          extractDateOnly(matricula.fecha_inscripcion) ||
+          (billingLocked ? "" : getTodayDateString()),
         categorias,
         valor_total: matricula.valor_total == null ? "" : String(matricula.valor_total),
         notas: matricula.notas || "",
@@ -782,10 +786,13 @@ export default function AlumnosPage() {
     };
     try {
       const { matriculaSchema } = await import("./schemas");
+      const billingLocked = matriculaHasBilling(matriculaAlumno, matriculaEditing);
       const ansvCategoria =
         matriculaForm.ansv_categoria ||
         (matriculaForm.categorias.length > 0 ? matriculaForm.categorias[0] : "");
-      const result = matriculaSchema.safeParse(matriculaForm);
+      const result = (
+        billingLocked ? matriculaSchema.pick({ valor_total: true }) : matriculaSchema
+      ).safeParse(matriculaForm);
       if (!result.success) {
         reportMatriculaError(
           result.error.issues[0]?.message || "Verifica los datos del formulario."
@@ -800,13 +807,15 @@ export default function AlumnosPage() {
         return;
       }
 
-      const tramitadorValidationMessage = getTramitadorValidationMessage(
-        matriculaForm.tiene_tramitador,
-        matriculaForm.tramitador_nombre
-      );
-      if (tramitadorValidationMessage) {
-        reportMatriculaError(tramitadorValidationMessage);
-        return;
+      if (!billingLocked) {
+        const tramitadorValidationMessage = getTramitadorValidationMessage(
+          matriculaForm.tiene_tramitador,
+          matriculaForm.tramitador_nombre
+        );
+        if (tramitadorValidationMessage) {
+          reportMatriculaError(tramitadorValidationMessage);
+          return;
+        }
       }
 
       const sedeId =
@@ -828,16 +837,18 @@ export default function AlumnosPage() {
           matricula_id: matriculaEditing?.id,
           estado: matriculaForm.estado,
           sede_id: sedeId,
-          fecha_inscripcion: matriculaForm.fecha_inscripcion,
-          ansv_categoria: ansvCategoria || undefined,
-          categorias: matriculaForm.categorias,
           valor_total: matriculaForm.valor_total === "" ? null : valorTotalNum,
           notas: matriculaForm.notas.trim() || null,
-          abono: matriculaEditing ? 0 : abonoNum,
-          metodo_pago_abono: matriculaForm.metodo_pago_abono,
-          tiene_tramitador: matriculaForm.tiene_tramitador,
-          tramitador_nombre: matriculaForm.tramitador_nombre.trim() || null,
-          tramitador_valor: matriculaForm.tiene_tramitador ? tramitadorValorNum || null : null,
+          ...(!billingLocked && {
+            fecha_inscripcion: matriculaForm.fecha_inscripcion,
+            ansv_categoria: ansvCategoria || undefined,
+            categorias: matriculaForm.categorias,
+            abono: matriculaEditing ? 0 : abonoNum,
+            metodo_pago_abono: matriculaForm.metodo_pago_abono,
+            tiene_tramitador: matriculaForm.tiene_tramitador,
+            tramitador_nombre: matriculaForm.tramitador_nombre.trim() || null,
+            tramitador_valor: matriculaForm.tiene_tramitador ? tramitadorValorNum || null : null,
+          }),
         }),
       });
 

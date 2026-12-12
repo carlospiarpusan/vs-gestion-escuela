@@ -10,6 +10,7 @@ export default function AnsvFields({
   category,
   onCategory,
   saved,
+  readOnly = false,
 }: {
   birth?: string | null;
   sex?: string | null;
@@ -18,6 +19,7 @@ export default function AnsvFields({
   category: string;
   onCategory: (value: string) => void;
   saved?: AnsvSnapshot | null;
+  readOnly?: boolean;
 }) {
   let snapshot = saved ?? null;
   let issue = "";
@@ -43,6 +45,7 @@ export default function AnsvFields({
             id="ansv-category"
             className="apple-select mt-1"
             required
+            disabled={readOnly}
             value={category}
             onChange={(event) => onCategory(event.target.value)}
           >
