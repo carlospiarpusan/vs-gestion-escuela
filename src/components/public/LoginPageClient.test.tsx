@@ -1,17 +1,21 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { signInWithPassword, replace, refresh, push } = vi.hoisted(() => ({
+const { signInWithPassword, replace, refresh, push, useSearchParams } = vi.hoisted(() => ({
   signInWithPassword: vi.fn(),
   replace: vi.fn(),
   refresh: vi.fn(),
   push: vi.fn(),
+  useSearchParams: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace, refresh, push }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams,
 }));
-vi.mock("@/lib/auth-navigation", () => ({ navigateAfterSignIn: replace }));
+vi.mock("@/lib/auth-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/auth-navigation")>()),
+  navigateAfterSignIn: replace,
+}));
 vi.mock("@/lib/supabase", () => ({
   createClient: () => ({ auth: { signInWithPassword } }),
 }));
@@ -25,8 +29,19 @@ function submit(identifier = "admin@example.com") {
 }
 
 describe("login navigation", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useSearchParams.mockReturnValue(new URLSearchParams());
+  });
   afterEach(() => vi.unstubAllGlobals());
+
+  it("offers sign-in again when the dashboard rejected the previous session", () => {
+    useSearchParams.mockReturnValue(new URLSearchParams({ reason: "dashboard-access" }));
+    render(<LoginPageClient />);
+    expect(screen.getByRole("status")).toHaveTextContent("No pudimos abrir el panel");
+    expect(screen.getByRole("button", { name: "Entrar" })).toBeEnabled();
+    expect(replace).not.toHaveBeenCalled();
+  });
 
   it("navigates only once after a successful sign-in", async () => {
     signInWithPassword.mockResolvedValue({ error: null });
