@@ -12,21 +12,25 @@ export function getServerDbPool() {
   }
 
   if (!global.__autoescuelaServerDbPool) {
-    const hostname = (() => {
+    const { hostname, port } = (() => {
       try {
-        return new URL(databaseUrl).hostname;
+        const parsed = new URL(databaseUrl);
+        return { hostname: parsed.hostname, port: parsed.port };
       } catch {
-        return "";
+        return { hostname: "", port: "" };
       }
     })();
 
     const isSupabasePooler = hostname.includes("pooler.supabase.com");
+    // Puerto 6543 = modo transacción de Supavisor: las conexiones del pooler se comparten entre
+    // instancias, por lo que cada instancia puede abrir algunas más sin agotar el servidor.
+    const isTransactionPooler = isSupabasePooler && port === "6543";
 
     global.__autoescuelaServerDbPool = new Pool({
       connectionString: databaseUrl,
       // Las pantallas financieras lanzan ~10 queries en paralelo.
       // 6 mantiene el costo bajo sin generar colas excesivas.
-      max: isSupabasePooler ? 6 : 8,
+      max: isTransactionPooler ? 10 : isSupabasePooler ? 6 : 8,
       // Reutilizar conexiones al navegar entre modulos evita repetir el handshake.
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 15_000,

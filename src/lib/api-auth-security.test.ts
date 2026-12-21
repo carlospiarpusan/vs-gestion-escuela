@@ -4,13 +4,25 @@ import { isAllowedOrigin, authorizeApiRequest } from "./api-auth";
 
 const mockAuth = vi.hoisted(() => ({
   getUser: vi.fn(),
+  getClaims: vi.fn(),
   from: vi.fn(),
 }));
+
+// Las lecturas verifican el JWT localmente; por defecto los claims reflejan al usuario simulado.
+async function claimsFromMockedUser() {
+  const result = await mockAuth.getUser();
+  const user = result?.data?.user;
+  return {
+    data: user ? { claims: { sub: user.id, app_metadata: user.app_metadata } } : null,
+    error: result?.error ?? null,
+  };
+}
 
 vi.mock("@supabase/ssr", () => ({
   createServerClient: () => ({
     auth: {
       getUser: mockAuth.getUser,
+      getClaims: mockAuth.getClaims,
     },
     from: mockAuth.from,
   }),
@@ -49,6 +61,7 @@ describe("api-auth security controls", () => {
   describe("authorizeApiRequest security checks", () => {
     beforeEach(() => {
       vi.clearAllMocks();
+      mockAuth.getClaims.mockImplementation(claimsFromMockedUser);
     });
 
     it("rejects cross-site requests via Sec-Fetch-Site", async () => {
@@ -146,6 +159,83 @@ describe("api-auth security controls", () => {
         allowMustChangePassword: true,
       });
       expect(result.ok).toBe(true);
+    });
+
+    it("verifica lecturas con el JWT local y escrituras contra Supabase Auth", async () => {
+      const perfil = {
+        id: "u1",
+        rol: "admin_escuela",
+        escuela_id: "e1",
+        sede_id: null,
+        activo: true,
+      };
+      mockAuth.getUser.mockResolvedValue({
+        data: { user: { id: "u1", app_metadata: {} } },
+        error: null,
+      });
+      mockAuth.from.mockReturnValue({
+        select: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: perfil, error: null }) }),
+        }),
+      });
+
+      const read = await authorizeApiRequest(
+        ["admin_escuela"],
+        new Request("https://condusoft.co/api/alumnos", { method: "GET" })
+      );
+      expect(read.ok).toBe(true);
+      expect(mockAuth.getClaims).toHaveBeenCalledTimes(1);
+      expect(mockAuth.getUser).toHaveBeenCalledTimes(1); // solo desde el simulador de claims
+
+      mockAuth.getClaims.mockClear();
+      mockAuth.getUser.mockClear();
+      const write = await authorizeApiRequest(
+        ["admin_escuela"],
+        new Request("https://condusoft.co/api/alumnos", {
+          method: "POST",
+          headers: { host: "condusoft.co", origin: "https://condusoft.co" },
+        })
+      );
+      expect(write.ok).toBe(true);
+      expect(mockAuth.getClaims).not.toHaveBeenCalled();
+      expect(mockAuth.getUser).toHaveBeenCalledTimes(1);
+    });
+
+    it("rechaza lecturas con un JWT inválido y perfiles inactivos", async () => {
+      mockAuth.getClaims.mockResolvedValue({ data: null, error: new Error("invalid JWT") });
+      const invalid = await authorizeApiRequest(
+        ["admin_escuela"],
+        new Request("https://condusoft.co/api/alumnos", { method: "GET" })
+      );
+      expect(invalid.ok).toBe(false);
+      if (!invalid.ok) expect(invalid.response.status).toBe(401);
+
+      mockAuth.getClaims.mockResolvedValue({
+        data: { claims: { sub: "u2", app_metadata: {} } },
+        error: null,
+      });
+      mockAuth.from.mockReturnValue({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: {
+                id: "u2",
+                rol: "admin_escuela",
+                escuela_id: "e1",
+                sede_id: null,
+                activo: false,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      });
+      const inactive = await authorizeApiRequest(
+        ["admin_escuela"],
+        new Request("https://condusoft.co/api/alumnos", { method: "GET" })
+      );
+      expect(inactive.ok).toBe(false);
+      if (!inactive.ok) expect(inactive.response.status).toBe(403);
     });
   });
 });

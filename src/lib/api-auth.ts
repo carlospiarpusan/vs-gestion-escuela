@@ -8,8 +8,10 @@ import type { ZodSchema } from "zod";
 
 type MinimalPerfil = Pick<Perfil, "id" | "rol" | "escuela_id" | "sede_id" | "activo">;
 
+type AuthenticatedUser = Pick<User, "id" | "app_metadata"> & { email?: string | null };
+
 type AuthorizationResult =
-  | { ok: true; perfil: MinimalPerfil; user: User }
+  | { ok: true; perfil: MinimalPerfil; user: AuthenticatedUser }
   | { ok: false; response: NextResponse };
 
 type AuthorizeApiRequestOptions = {
@@ -79,6 +81,37 @@ export function buildSupabaseAdminClient() {
   });
 }
 
+type ServerSupabaseClient = Awaited<ReturnType<typeof buildServerClient>>;
+
+/**
+ * Lecturas: verifica la firma del JWT localmente (claves ES256 publicadas por Supabase Auth),
+ * sin una llamada de red por petición. Escrituras: siguen consultando Auth con getUser() para
+ * detectar al instante sesiones revocadas. En ambos casos el perfil (activo, rol, escuela y
+ * sede) se lee de la base en cada petición.
+ */
+async function resolveAuthenticatedUser(
+  supabase: ServerSupabaseClient,
+  isReadRequest: boolean
+): Promise<AuthenticatedUser | null> {
+  if (isReadRequest) {
+    const { data, error } = await supabase.auth.getClaims();
+    const claims = data?.claims;
+    if (error || !claims?.sub) return null;
+    return {
+      id: claims.sub,
+      app_metadata: (claims.app_metadata as User["app_metadata"] | undefined) ?? {},
+      email: typeof claims.email === "string" ? claims.email : null,
+    };
+  }
+
+  const {
+    data: { user },
+    error,
+  } = await supabase.auth.getUser();
+  if (error || !user) return null;
+  return user;
+}
+
 export async function authorizeApiRequest(
   allowedRoles: Rol[],
   optionsOrRequest?: AuthorizeApiRequestOptions | Request
@@ -86,7 +119,12 @@ export async function authorizeApiRequest(
   const options: AuthorizeApiRequestOptions =
     optionsOrRequest instanceof Request ? { request: optionsOrRequest } : optionsOrRequest || {};
 
-  if (!options.skipCsrf) {
+  let isReadRequest = false;
+
+  if (options.skipCsrf) {
+    const method = options.request?.method?.toUpperCase();
+    isReadRequest = method === "GET" || method === "HEAD";
+  } else {
     let reqOrigin: string | null = null;
     let reqHost: string | null = null;
     let reqMethod: string | null = null;
@@ -119,6 +157,7 @@ export async function authorizeApiRequest(
     const isMutative = reqMethod
       ? !["GET", "HEAD", "OPTIONS"].includes(reqMethod.toUpperCase())
       : reqOrigin !== null;
+    isReadRequest = !isMutative;
 
     if (isMutative && reqOrigin) {
       if (!isAllowedOrigin(reqOrigin, reqHost)) {
@@ -131,12 +170,9 @@ export async function authorizeApiRequest(
   }
 
   const supabase = await buildServerClient();
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
+  const user = await resolveAuthenticatedUser(supabase, isReadRequest);
 
-  if (userError || !user) {
+  if (!user) {
     return {
       ok: false,
       response: NextResponse.json({ error: "No autorizado." }, { status: 401 }),

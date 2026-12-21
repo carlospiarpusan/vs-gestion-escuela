@@ -13,7 +13,10 @@ import {
   MATRICULA_INCOME_CATEGORIES,
   PRACTICA_INCOME_CATEGORIES,
 } from "@/lib/income-view";
+import { withQueryConcurrency } from "@/lib/query-concurrency";
 import { getServerDbPool } from "@/lib/server-db";
+
+const REPORT_QUERY_CONCURRENCY = 3;
 import { getServerReadCached } from "@/lib/server-read-cache";
 import { buildFinanceCacheTags } from "@/lib/server-cache-tags";
 import { ALLOWED_FINANCE_ROLES, buildFinanceServerCacheKey } from "@/lib/finance/server/request";
@@ -2238,7 +2241,8 @@ export async function GET(request: Request) {
 
   try {
     const scope = resolveScope(request, perfil, requestedSchoolId, requestedSedeId);
-    const pool = getServerDbPool();
+    // Máximo 3 conexiones por informe para no bloquear a los demás usuarios de la instancia.
+    const pool = withQueryConcurrency(getServerDbPool(), REPORT_QUERY_CONCURRENCY);
     const parts = await timing.measure(
       "query_build",
       () =>
