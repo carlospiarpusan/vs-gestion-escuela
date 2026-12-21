@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { GET as expenses } from "./gastos/route";
@@ -59,6 +60,15 @@ beforeAll(async () => {
  ('${school}','${branch}','tramitador','Gestión',50,'pendiente','nequi','2026-10-01','2020-01-01','Gestor'),
  ('${school}','${otherBranch}','otros','Otra sede',999,'pagado','efectivo','2026-10-01','2026-10-01','Otro');
  `);
+  await db.exec(
+    readFileSync(
+      new URL(
+        "../../../supabase/migrations/20261221121000_resumen_pagos_obligacion.sql",
+        import.meta.url
+      ),
+      "utf8"
+    )
+  );
 }, 15000);
 afterAll(async () => {
   await db?.close();

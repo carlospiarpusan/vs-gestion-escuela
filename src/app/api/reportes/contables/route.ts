@@ -794,17 +794,13 @@ function buildQueryParts({
           COALESCE(m.valor_total, 0)::numeric AS valor_esperado,
           COALESCE(pagos.total_cobrado, 0)::numeric AS valor_cobrado,
           GREATEST(COALESCE(m.valor_total, 0) - COALESCE(pagos.total_cobrado, 0), 0)::numeric AS saldo_pendiente,
-          COALESCE(pagos.oldest_pending_date, m.fecha_inscripcion)::date AS fecha_referencia,
+          COALESCE(pagos.pendiente_mas_antiguo, m.fecha_inscripcion)::date AS fecha_referencia,
           COALESCE(m.categorias, '{}'::text[]) AS categorias
         FROM matriculas_alumno m
         JOIN alumnos a ON a.id = m.alumno_id
-        LEFT JOIN LATERAL (
-          SELECT
-            COALESCE(SUM(CASE WHEN i.estado = 'cobrado' THEN i.monto ELSE 0 END), 0) AS total_cobrado,
-            MIN(CASE WHEN i.estado = 'pendiente' THEN COALESCE(i.fecha_vencimiento, i.fecha) END) AS oldest_pending_date
-          FROM ingresos i
-          WHERE i.matricula_id = m.id
-        ) pagos ON true
+        -- Saldos mantenidos por trigger sobre ingresos (migración resumen_pagos_obligacion).
+        LEFT JOIN resumen_pagos_obligacion pagos
+          ON pagos.obligacion_tipo = 'matricula' AND pagos.obligacion_id = m.id
         WHERE ${matriculasWhere.join(" AND ")}
 
         UNION ALL
@@ -820,17 +816,11 @@ function buildQueryParts({
           COALESCE(a.valor_total, 0)::numeric AS valor_esperado,
           COALESCE(pagos.total_cobrado, 0)::numeric AS valor_cobrado,
           GREATEST(COALESCE(a.valor_total, 0) - COALESCE(pagos.total_cobrado, 0), 0)::numeric AS saldo_pendiente,
-          COALESCE(pagos.oldest_pending_date, COALESCE(a.fecha_inscripcion, (a.created_at AT TIME ZONE '${APP_TIME_ZONE}')::date))::date AS fecha_referencia,
+          COALESCE(pagos.pendiente_mas_antiguo, COALESCE(a.fecha_inscripcion, (a.created_at AT TIME ZONE '${APP_TIME_ZONE}')::date))::date AS fecha_referencia,
           COALESCE(a.categorias, '{}'::text[]) AS categorias
         FROM alumnos a
-        LEFT JOIN LATERAL (
-          SELECT
-            COALESCE(SUM(CASE WHEN i.estado = 'cobrado' THEN i.monto ELSE 0 END), 0) AS total_cobrado,
-            MIN(CASE WHEN i.estado = 'pendiente' THEN COALESCE(i.fecha_vencimiento, i.fecha) END) AS oldest_pending_date
-          FROM ingresos i
-          WHERE i.alumno_id = a.id
-            AND i.matricula_id IS NULL
-        ) pagos ON true
+        LEFT JOIN resumen_pagos_obligacion pagos
+          ON pagos.obligacion_tipo = 'alumno' AND pagos.obligacion_id = a.id
         WHERE a.tipo_registro IN ('aptitud_conductor', 'practica_adicional')
           AND ${standaloneWhere.join(" AND ")}
 
@@ -966,34 +956,60 @@ function buildCsvLedgerLine(row: LedgerRow) {
     .join(CSV_DELIMITER);
 }
 
+type LedgerCursor = { fecha: string; createdAt: string; tipo: string; id: string };
+
+/**
+ * Lee el libro por lotes con paginación por cursor (keyset): cada lote continúa desde la última
+ * fila del anterior en vez de saltar `offset` filas, así exportar N filas no recorre N²/lote.
+ * El orden incluye tipo e id para que no se repitan ni se pierdan filas con la misma fecha.
+ */
 async function fetchLedgerRowsChunk({
   pool,
   parts,
   ledgerTipo,
   limit,
-  offset,
+  after,
 }: {
   pool: ReturnType<typeof getServerDbPool>;
   parts: QueryParts;
   ledgerTipo: "ingreso" | "gasto" | null;
   limit: number;
-  offset: number;
+  after: LedgerCursor | null;
 }) {
+  // Se incluyen todos los CTE para que cada parámetro de `parts` esté referenciado; Postgres
+  // no evalúa los CTE que la consulta no usa.
   const cte = `with ${parts.filteredIngresosCte}, ${parts.filteredGastosCte}, ${parts.filteredObligationsCte}`;
-  const limitRef = `$${parts.values.length + 1}`;
-  const offsetRef = `$${parts.values.length + 2}`;
+  const values: string[] = [...parts.values];
+  const ref = (value: string) => {
+    values.push(value);
+    return `$${values.length}`;
+  };
+  const afterSql = after
+    ? `where (ledger._k_fecha, ledger._k_created_at, ledger.tipo, ledger.id) < (${ref(after.fecha)}::date, ${ref(after.createdAt)}::timestamptz, ${ref(after.tipo)}::text, ${ref(after.id)}::text)`
+    : "";
+  const limitRef = ref(String(limit));
 
-  return pool.query<LedgerRow & { created_at: string }>(
+  return pool.query<
+    LedgerRow & { created_at: string; _k_fecha_text: string; _k_created_at_text: string }
+  >(
     `
       ${cte}
-      select *
+      select ledger.*, ledger._k_fecha::text as _k_fecha_text,
+        ledger._k_created_at::text as _k_created_at_text
       from (
-        ${buildLedgerUnionSql(ledgerTipo)}
+        select
+          base.*,
+          coalesce(base.fecha::date, '-infinity'::date) as _k_fecha,
+          coalesce(base.created_at, '-infinity'::timestamptz) as _k_created_at
+        from (
+          ${buildLedgerUnionSql(ledgerTipo)}
+        ) base
       ) ledger
-      order by fecha desc, created_at desc
-      limit ${limitRef} offset ${offsetRef}
+      ${afterSql}
+      order by ledger._k_fecha desc, ledger._k_created_at desc, ledger.tipo desc, ledger.id desc
+      limit ${limitRef}
     `,
-    [...parts.values, String(limit), String(offset)]
+    values
   );
 }
 
@@ -2154,7 +2170,7 @@ async function buildCsvResponse({
       try {
         controller.enqueue(encoder.encode(`\uFEFF${buildCsvHeaderLine()}\n`));
 
-        let offset = 0;
+        let after: LedgerCursor | null = null;
 
         while (true) {
           const ledgerRes = await fetchLedgerRowsChunk({
@@ -2162,7 +2178,7 @@ async function buildCsvResponse({
             parts,
             ledgerTipo,
             limit: CSV_BATCH_SIZE,
-            offset,
+            after,
           });
 
           if (ledgerRes.rows.length === 0) break;
@@ -2170,8 +2186,14 @@ async function buildCsvResponse({
           const chunk = ledgerRes.rows.map((row) => buildCsvLedgerLine(row)).join("\n");
           controller.enqueue(encoder.encode(`${chunk}\n`));
 
-          offset += ledgerRes.rows.length;
           if (ledgerRes.rows.length < CSV_BATCH_SIZE) break;
+          const last = ledgerRes.rows[ledgerRes.rows.length - 1];
+          after = {
+            fecha: last._k_fecha_text,
+            createdAt: last._k_created_at_text,
+            tipo: last.tipo,
+            id: String(last.id),
+          };
         }
 
         controller.close();

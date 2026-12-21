@@ -112,6 +112,15 @@ beforeEach(async () => {
       categoria text, concepto text, monto numeric, metodo_pago text, fecha date, estado text, notas text,
       fecha_vencimiento date, numero_factura text, created_at timestamptz default now());
   `);
+  await db.exec(
+    readFileSync(
+      new URL(
+        "../../../../../supabase/migrations/20261221121000_resumen_pagos_obligacion.sql",
+        import.meta.url
+      ),
+      "utf8"
+    )
+  );
   const query = (sql: string, values?: unknown[]) => db.query(sql, values);
   mock.pool.mockReturnValue({ query, connect: async () => ({ query, release: vi.fn() }) });
   mock.auth.mockResolvedValue({
