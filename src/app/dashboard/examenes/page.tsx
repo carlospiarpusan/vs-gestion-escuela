@@ -237,6 +237,18 @@ function mapIntentosCale(exams: Examen[]): IntentoCale[] {
     .filter(isIntentoCale);
 }
 
+// El cronómetro se actualiza solo: así la pregunta en pantalla no se vuelve a renderizar cada segundo.
+function ElapsedTimer({ startedAt }: { startedAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
+  return <>{formatElapsedTime(Math.max(0, Math.floor((now - startedAt) / 1000)))}</>;
+}
+
 export default function ExamenesPage() {
   const { perfil } = useAuth();
   const router = useRouter();
@@ -324,7 +336,6 @@ function AlumnoEntrenamientoView() {
   const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, RespuestaCale>>({});
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<PracticeResultPayload | null>(null);
   const [reviewingExamId, setReviewingExamId] = useState<string | null>(null);
@@ -399,16 +410,6 @@ function AlumnoEntrenamientoView() {
     };
   }, [loadDashboard, perfil?.id]);
 
-  useEffect(() => {
-    if (!inSession || !sessionStartedAt) return undefined;
-
-    const timer = window.setInterval(() => {
-      setElapsedSeconds(Math.floor((Date.now() - sessionStartedAt) / 1000));
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [inSession, sessionStartedAt]);
-
   const startPractice = async () => {
     if (requestPending.current) return;
     requestPending.current = true;
@@ -443,7 +444,6 @@ function AlumnoEntrenamientoView() {
       setSessionStartedAt(Date.now());
       setCurrentIndex(0);
       setAnswers({});
-      setElapsedSeconds(0);
       setResult(null);
     } catch (startError) {
       console.error("[ExamenesPage] Error iniciando práctica:", startError);
@@ -477,7 +477,9 @@ function AlumnoEntrenamientoView() {
         body: JSON.stringify({
           questionIds: sessionQuestions.map((item) => item.id),
           answers,
-          elapsedSeconds,
+          elapsedSeconds: sessionStartedAt
+            ? Math.max(0, Math.floor((Date.now() - sessionStartedAt) / 1000))
+            : 0,
         }),
       });
 
@@ -494,7 +496,6 @@ function AlumnoEntrenamientoView() {
       setSessionStartedAt(null);
       setCurrentIndex(0);
       setAnswers({});
-      setElapsedSeconds(0);
       invalidateDashboardClientCaches("dashboard-list:examenes-dashboard:");
       try {
         const refreshed = await loadDashboard({ fresh: true });
@@ -532,7 +533,6 @@ function AlumnoEntrenamientoView() {
       setSessionStartedAt(null);
       setCurrentIndex(0);
       setAnswers({});
-      setElapsedSeconds(0);
     } catch (reviewError) {
       console.error("[ExamenesPage] Error cargando revisión guardada:", reviewError);
       setError(
@@ -724,7 +724,7 @@ function AlumnoEntrenamientoView() {
                   {answeredCount} respondidas
                 </span>
                 <span className="rounded-full bg-[#0071e3]/10 px-3 py-1 text-xs font-semibold text-[#0071e3]">
-                  {formatElapsedTime(elapsedSeconds)}
+                  {sessionStartedAt ? <ElapsedTimer startedAt={sessionStartedAt} /> : null}
                 </span>
               </div>
             </div>

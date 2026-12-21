@@ -1,14 +1,49 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GET, POST } from "./route";
-const mock = vi.hoisted(() => ({ auth: vi.fn(), save: vi.fn(), available: 40 }));
+const mock = vi.hoisted(() => ({
+  auth: vi.fn(),
+  save: vi.fn(),
+  available: 40,
+  sql: [] as string[],
+}));
 const id = "10000000-0000-4000-8000-000000000001";
 const questionIds = Array.from(
   { length: 40 },
   (_, index) => `20000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`
 );
 const answers = Object.fromEntries(questionIds.map((id) => [id, "a"]));
+vi.mock("server-only", () => ({}));
 vi.mock("@/lib/cale-attempts", () => ({ saveCaleAttempt: mock.save }));
+vi.mock("@/lib/server-db", () => ({
+  getServerDbPool: () => ({
+    query: async (sql: string, values: unknown[]) => {
+      const all = Array.from({ length: mock.available }, (_, index) => ({
+        id: `20000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+        categoria_id: id,
+        categoria_nombre: "General",
+        pregunta: "Prueba",
+        opcion_a: "A",
+        opcion_b: "B",
+        opcion_c: "C",
+        opcion_d: "D",
+        imagen_url: null,
+      }));
+      mock.sql.push(sql);
+      if (sql.includes("any($1::uuid[])")) {
+        const wanted = new Set(values[0] as string[]);
+        return { rows: all.filter((row) => wanted.has(row.id)) };
+      }
+      return {
+        rows: all.map(({ id: rowId, categoria_id, categoria_nombre }) => ({
+          id: rowId,
+          categoria_id,
+          categoria_nombre,
+        })),
+      };
+    },
+  }),
+}));
 vi.mock("@/lib/api-auth", async (original) => ({
   ...(await original<typeof import("@/lib/api-auth")>()),
   authorizeApiRequest: mock.auth,
@@ -52,6 +87,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   mock.available = 40;
+  mock.sql = [];
+  global.__autoescuelaCaleCatalogCache = undefined;
   mock.auth.mockResolvedValue({ ok: true, perfil: { id, rol: "alumno" } });
   mock.save.mockResolvedValue({ id });
 });
@@ -120,4 +157,20 @@ it("no prepara un examen recortado cuando faltan preguntas", async () => {
   const response = await GET(new Request("http://localhost/api/examenes/cale/practica"));
   expect(response.status).toBe(409);
   expect(await response.json()).not.toHaveProperty("questions");
+});
+
+it("sortea sobre todo el banco y reutiliza el catálogo entre simulacros", async () => {
+  mock.available = 2600;
+  const first = await GET(new Request("http://localhost/api/examenes/cale/practica"));
+  expect(first.status).toBe(200);
+  const second = await GET(new Request("http://localhost/api/examenes/cale/practica"));
+  expect(second.status).toBe(200);
+  const catalogReads = mock.sql.filter((sql) => !sql.includes("any($1::uuid[])"));
+  expect(catalogReads).toHaveLength(1);
+  const seen = new Set<string>();
+  for (let index = 0; index < 30; index += 1) {
+    const response = await GET(new Request("http://localhost/api/examenes/cale/practica"));
+    for (const question of (await response.json()).questions) seen.add(question.id);
+  }
+  expect(Array.from(seen).some((questionId) => Number(questionId.slice(-12)) > 1000)).toBe(true);
 });

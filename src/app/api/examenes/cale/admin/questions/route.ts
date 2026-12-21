@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { invalidateCalePracticeCatalog } from "@/lib/cale-practice-catalog";
 import { z } from "zod";
 import {
   authorizeApiRequest,
@@ -347,6 +348,7 @@ export async function POST(request: Request) {
       fuente: CALE_BANK_SOURCE,
     });
 
+    invalidateCalePracticeCatalog();
     return NextResponse.json({
       question: {
         ...(inserted as CaleBankQuestionRow),

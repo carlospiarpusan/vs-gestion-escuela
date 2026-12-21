@@ -30,7 +30,9 @@ export function getServerDbPool() {
       // Reutilizar conexiones al navegar entre modulos evita repetir el handshake.
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 15_000,
-      maxUses: 50,
+      // Reciclar conexiones de vez en cuando sin repetir el handshake TLS cada pocas consultas
+      // (un informe ya ejecuta ~20 consultas por carga).
+      maxUses: 7_500,
       allowExitOnIdle: true,
     });
   }
