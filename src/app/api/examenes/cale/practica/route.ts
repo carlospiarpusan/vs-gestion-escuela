@@ -2,6 +2,12 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getTodayDateString, getTimeZoneTimeString } from "@/lib/date-utils";
 import { saveCaleAttempt } from "@/lib/cale-attempts";
+import {
+  invalidateCalePracticeCatalog,
+  loadCalePracticeCatalog,
+  loadCalePracticeQuestions,
+} from "@/lib/cale-practice-catalog";
+import { getServerDbPool } from "@/lib/server-db";
 import { authorizeApiRequest, buildSupabaseAdminClient, parseJsonBody } from "@/lib/api-auth";
 import {
   buildCaleCategoryTargets,
@@ -27,6 +33,8 @@ const submitSchema = z.object({
 });
 
 type AdminClient = ReturnType<typeof buildSupabaseAdminClient>;
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isNonEmptyString(value: string | null): value is string {
   return typeof value === "string" && value.length > 0;
@@ -102,112 +110,88 @@ export async function GET(request: Request) {
   const count = CALE_QUESTION_COUNT;
 
   try {
-    const supabaseAdmin = buildSupabaseAdminClient();
-
-    let idsQuery = supabaseAdmin
-      .from("preguntas_examen")
-      .select("id, categoria_id")
-      .eq("fuente", CALE_BANK_SOURCE)
-      .eq("activa", true);
-
-    if (categoryId) idsQuery = idsQuery.eq("categoria_id", categoryId);
-
-    const { data: questionIds, error: idsError } = await idsQuery;
-    if (idsError) throw idsError;
-
-    const rawIds = questionIds || [];
-    const ids = rawIds.map((item) => item.id);
-    if (ids.length === 0) {
+    const pool = getServerDbPool();
+    const normalizedCategoryId = categoryId && UUID_PATTERN.test(categoryId) ? categoryId : null;
+    if (categoryId && !normalizedCategoryId) {
       return NextResponse.json(
         { error: "No hay preguntas disponibles para esta práctica." },
         { status: 404 }
       );
     }
-    if (ids.length < count) {
-      return NextResponse.json(
-        {
-          error:
-            "Se necesitan 40 preguntas disponibles para iniciar el simulacro. Elige otro núcleo o actualiza el banco CALE.",
-        },
-        { status: 409 }
-      );
-    }
 
-    let selectedIds = shuffleArray(ids).slice(0, Math.min(count, ids.length));
-
-    if (!categoryId) {
-      const categoryIds = Array.from(
-        new Set(rawIds.map((item) => item.categoria_id).filter(isNonEmptyString))
-      );
-      const { data: categories, error: categoriesError } = await supabaseAdmin
-        .from("categorias_examen")
-        .select("id, nombre")
-        .eq("fuente", CALE_BANK_SOURCE)
-        .in("id", categoryIds);
-      if (categoriesError) throw categoriesError;
-
-      const categoryNamesById = new Map((categories || []).map((item) => [item.id, item.nombre]));
-      const idsByCategory = new Map();
-      for (const item of rawIds) {
-        if (!item.categoria_id) continue;
-        const current = idsByCategory.get(item.categoria_id) || [];
-        current.push(item.id);
-        idsByCategory.set(item.categoria_id, current);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const rawIds = await loadCalePracticeCatalog(pool, CALE_BANK_SOURCE, normalizedCategoryId);
+      const ids = rawIds.map((item) => item.id);
+      if (ids.length === 0) {
+        return NextResponse.json(
+          { error: "No hay preguntas disponibles para esta práctica." },
+          { status: 404 }
+        );
+      }
+      if (ids.length < count) {
+        return NextResponse.json(
+          {
+            error:
+              "Se necesitan 40 preguntas disponibles para iniciar el simulacro. Elige otro núcleo o actualiza el banco CALE.",
+          },
+          { status: 409 }
+        );
       }
 
-      selectedIds = takeIdsForBalancedPractice(
-        idsByCategory,
-        categoryNamesById,
-        Math.min(count, ids.length)
-      );
+      let selectedIds = shuffleArray(ids).slice(0, Math.min(count, ids.length));
+
+      if (!normalizedCategoryId) {
+        const categoryNamesById = new Map<string, string>();
+        const idsByCategory = new Map<string, string[]>();
+        for (const item of rawIds) {
+          if (!isNonEmptyString(item.categoria_id)) continue;
+          if (item.categoria_nombre)
+            categoryNamesById.set(item.categoria_id, item.categoria_nombre);
+          const current = idsByCategory.get(item.categoria_id) || [];
+          current.push(item.id);
+          idsByCategory.set(item.categoria_id, current);
+        }
+
+        selectedIds = takeIdsForBalancedPractice(
+          idsByCategory,
+          categoryNamesById,
+          Math.min(count, ids.length)
+        );
+      }
+
+      const questions = await loadCalePracticeQuestions(pool, CALE_BANK_SOURCE, selectedIds);
+      const questionMap = new Map(questions.map((item) => [item.id, item]));
+      const orderedQuestions = selectedIds
+        .map((id) => questionMap.get(id))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .map((item) => ({
+          id: item.id,
+          categoria_id: item.categoria_id,
+          categoria_nombre: item.categoria_nombre || "General",
+          pregunta: item.pregunta,
+          imagen_url: item.imagen_url,
+          opcion_a: item.opcion_a,
+          opcion_b: item.opcion_b,
+          opcion_c: item.opcion_c,
+          opcion_d: item.opcion_d,
+        }));
+
+      if (orderedQuestions.length === count) {
+        return NextResponse.json({
+          source: CALE_BANK_SOURCE,
+          generatedAt: new Date().toISOString(),
+          questions: orderedQuestions,
+        });
+      }
+
+      // El banco cambió desde que se cacheó el catálogo: recargarlo una vez.
+      invalidateCalePracticeCatalog();
     }
 
-    const { data: questions, error: questionsError } = await supabaseAdmin
-      .from("preguntas_examen")
-      .select("id, categoria_id, pregunta, imagen_url, opcion_a, opcion_b, opcion_c, opcion_d")
-      .in("id", selectedIds);
-    if (questionsError) throw questionsError;
-
-    const categoryIds = Array.from(
-      new Set((questions || []).map((item) => item.categoria_id).filter(isNonEmptyString))
+    return NextResponse.json(
+      { error: "El banco CALE cambió. Vuelve a iniciar el simulacro." },
+      { status: 409 }
     );
-    const { data: categories, error: categoriesError } = await supabaseAdmin
-      .from("categorias_examen")
-      .select("id, nombre")
-      .in("id", categoryIds);
-    if (categoriesError) throw categoriesError;
-
-    const categoryMap = new Map((categories || []).map((item) => [item.id, item.nombre]));
-    const questionMap = new Map((questions || []).map((item) => [item.id, item]));
-    const orderedQuestions = selectedIds
-      .map((id) => questionMap.get(id))
-      .filter((item): item is NonNullable<typeof item> => Boolean(item))
-      .map((item) => ({
-        id: item.id,
-        categoria_id: item.categoria_id,
-        categoria_nombre: item.categoria_id
-          ? categoryMap.get(item.categoria_id) || "General"
-          : "General",
-        pregunta: item.pregunta,
-        imagen_url: item.imagen_url,
-        opcion_a: item.opcion_a,
-        opcion_b: item.opcion_b,
-        opcion_c: item.opcion_c,
-        opcion_d: item.opcion_d,
-      }));
-
-    if (orderedQuestions.length !== count) {
-      return NextResponse.json(
-        { error: "El banco CALE cambió. Vuelve a iniciar el simulacro." },
-        { status: 409 }
-      );
-    }
-
-    return NextResponse.json({
-      source: CALE_BANK_SOURCE,
-      generatedAt: new Date().toISOString(),
-      questions: orderedQuestions,
-    });
   } catch (error) {
     console.error("[API CALE GET] Error:", error);
     return NextResponse.json({ error: "No se pudo preparar la práctica CALE." }, { status: 500 });

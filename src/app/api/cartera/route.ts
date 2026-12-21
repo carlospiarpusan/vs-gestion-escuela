@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { APP_TIME_ZONE } from "@/lib/date-utils";
 import { authorizeApiRequest, getStaffReadSedeScope } from "@/lib/api-auth";
+import { withQueryConcurrency } from "@/lib/query-concurrency";
 import { getServerDbPool } from "@/lib/server-db";
 import { getServerReadCached } from "@/lib/server-read-cache";
 import { createServerTiming } from "@/lib/server-timing";
@@ -103,7 +104,7 @@ export async function GET(request: Request) {
           tags: buildFinanceCacheTags("portfolio", scope),
           bypass: cacheBypass,
           loader: async () => {
-            const pool = getServerDbPool();
+            const pool = withQueryConcurrency(getServerDbPool(), 3);
             const parts = buildQueryParts({ scope, from, to, search, filters });
             const cte = `with ${parts.filteredIngresosCte}, ${parts.filteredObligationsCte}`;
             const offset = page * pageSize;

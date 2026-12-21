@@ -1642,6 +1642,8 @@ export async function syncEmailInvoiceIntegrationBySchool(
   return syncSingleIntegration(integration, options, supabaseAdmin);
 }
 
+const EMAIL_SYNC_WORKERS = 3;
+
 export async function syncAllActiveEmailInvoiceIntegrations() {
   const supabaseAdmin = buildSupabaseAdminClient();
   const { data, error } = await supabaseAdmin
@@ -1692,7 +1694,13 @@ export async function syncAllActiveEmailInvoiceIntegrations() {
       }
     }
   };
-  await Promise.all([worker(), worker()]);
+  // Las sincronizaciones esperan sobre todo a IMAP/OAuth: tres en paralelo caben en el tiempo
+  // del cron diario sin ocupar más de tres conexiones del pool.
+  await Promise.all(
+    Array.from({ length: Math.min(EMAIL_SYNC_WORKERS, Math.max(1, pending.length)) }, () =>
+      worker()
+    )
+  );
   for (const row of pending)
     results.push({
       escuelaId: row.escuela_id,

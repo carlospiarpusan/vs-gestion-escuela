@@ -10,32 +10,43 @@ declare global {
   var __autoescuelaRateLimitLastCleanupAt: number | undefined;
 }
 
+async function createRateLimitStore(pool: ReturnType<typeof getServerDbPool>) {
+  await pool.query(`
+    create table if not exists public.api_rate_limits (
+      key text primary key,
+      count integer not null,
+      reset_at timestamptz not null
+    )
+  `);
+  await pool.query(`
+    create index if not exists api_rate_limits_reset_at_idx
+      on public.api_rate_limits (reset_at)
+  `);
+  await pool.query("alter table public.api_rate_limits enable row level security");
+  await pool.query(`
+    do $$ begin
+      if exists (select 1 from pg_roles where rolname = 'anon') then
+        revoke all on table public.api_rate_limits from anon;
+      end if;
+      if exists (select 1 from pg_roles where rolname = 'authenticated') then
+        revoke all on table public.api_rate_limits from authenticated;
+      end if;
+    end $$;
+  `);
+}
+
 async function ensureRateLimitStore() {
   if (!global.__autoescuelaRateLimitStoreReady) {
     const pool = getServerDbPool();
+    // Una lectura de catálogo por instancia. El DDL (y su bloqueo exclusivo) solo corre
+    // si la tabla todavía no existe; en producción la crean las migraciones.
     global.__autoescuelaRateLimitStoreReady = (async () => {
-      await pool.query(`
-        create table if not exists public.api_rate_limits (
-          key text primary key,
-          count integer not null,
-          reset_at timestamptz not null
-        )
-      `);
-      await pool.query(`
-        create index if not exists api_rate_limits_reset_at_idx
-          on public.api_rate_limits (reset_at)
-      `);
-      await pool.query("alter table public.api_rate_limits enable row level security");
-      await pool.query(`
-        do $$ begin
-          if exists (select 1 from pg_roles where rolname = 'anon') then
-            revoke all on table public.api_rate_limits from anon;
-          end if;
-          if exists (select 1 from pg_roles where rolname = 'authenticated') then
-            revoke all on table public.api_rate_limits from authenticated;
-          end if;
-        end $$;
-      `);
+      const existing = await pool.query<{ table_name: string | null }>(
+        "select to_regclass('public.api_rate_limits')::text as table_name"
+      );
+      if (!existing.rows[0]?.table_name) {
+        await createRateLimitStore(pool);
+      }
     })().catch((error) => {
       global.__autoescuelaRateLimitStoreReady = undefined;
       throw error;

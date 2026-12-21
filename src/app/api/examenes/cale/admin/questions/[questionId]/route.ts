@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { invalidateCalePracticeCatalog } from "@/lib/cale-practice-catalog";
 import { z } from "zod";
 import {
   authorizeApiRequest,
@@ -150,6 +151,7 @@ export async function PATCH(
       activa: payload.activa,
     });
 
+    invalidateCalePracticeCatalog();
     return NextResponse.json({
       question: {
         ...(updated as CaleBankQuestionRow),
@@ -215,6 +217,7 @@ export async function DELETE(
       },
     });
 
+    invalidateCalePracticeCatalog();
     return NextResponse.json({ deleted: true });
   } catch (error) {
     console.error("[API CALE admin questions DELETE] Error:", error);

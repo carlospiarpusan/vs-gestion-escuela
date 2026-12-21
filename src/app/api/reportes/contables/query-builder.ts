@@ -507,17 +507,13 @@ export function buildQueryParts({
           COALESCE(m.valor_total, 0)::numeric AS valor_esperado,
           COALESCE(pagos.total_cobrado, 0)::numeric AS valor_cobrado,
           GREATEST(COALESCE(m.valor_total, 0) - COALESCE(pagos.total_cobrado, 0), 0)::numeric AS saldo_pendiente,
-          COALESCE(pagos.oldest_pending_date, m.fecha_inscripcion)::date AS fecha_referencia,
+          COALESCE(pagos.pendiente_mas_antiguo, m.fecha_inscripcion)::date AS fecha_referencia,
           COALESCE(m.categorias, '{}'::text[]) AS categorias
         FROM matriculas_alumno m
         JOIN alumnos a ON a.id = m.alumno_id
-        LEFT JOIN LATERAL (
-          SELECT
-            COALESCE(SUM(CASE WHEN i.estado = 'cobrado' THEN i.monto ELSE 0 END), 0) AS total_cobrado,
-            MIN(CASE WHEN i.estado = 'pendiente' THEN COALESCE(i.fecha_vencimiento, i.fecha) END) AS oldest_pending_date
-          FROM ingresos i
-          WHERE i.matricula_id = m.id
-        ) pagos ON true
+        -- Saldos mantenidos por trigger sobre ingresos (migración resumen_pagos_obligacion).
+        LEFT JOIN resumen_pagos_obligacion pagos
+          ON pagos.obligacion_tipo = 'matricula' AND pagos.obligacion_id = m.id
         WHERE ${matriculasWhere.join(" AND ")}
 
         UNION ALL
@@ -533,17 +529,11 @@ export function buildQueryParts({
           COALESCE(a.valor_total, 0)::numeric AS valor_esperado,
           COALESCE(pagos.total_cobrado, 0)::numeric AS valor_cobrado,
           GREATEST(COALESCE(a.valor_total, 0) - COALESCE(pagos.total_cobrado, 0), 0)::numeric AS saldo_pendiente,
-          COALESCE(pagos.oldest_pending_date, COALESCE(a.fecha_inscripcion, (a.created_at AT TIME ZONE '${APP_TIME_ZONE}')::date))::date AS fecha_referencia,
+          COALESCE(pagos.pendiente_mas_antiguo, COALESCE(a.fecha_inscripcion, (a.created_at AT TIME ZONE '${APP_TIME_ZONE}')::date))::date AS fecha_referencia,
           COALESCE(a.categorias, '{}'::text[]) AS categorias
         FROM alumnos a
-        LEFT JOIN LATERAL (
-          SELECT
-            COALESCE(SUM(CASE WHEN i.estado = 'cobrado' THEN i.monto ELSE 0 END), 0) AS total_cobrado,
-            MIN(CASE WHEN i.estado = 'pendiente' THEN COALESCE(i.fecha_vencimiento, i.fecha) END) AS oldest_pending_date
-          FROM ingresos i
-          WHERE i.alumno_id = a.id
-            AND i.matricula_id IS NULL
-        ) pagos ON true
+        LEFT JOIN resumen_pagos_obligacion pagos
+          ON pagos.obligacion_tipo = 'alumno' AND pagos.obligacion_id = a.id
         WHERE a.tipo_registro IN ('aptitud_conductor', 'practica_adicional')
           AND ${standaloneWhere.join(" AND ")}
 
